@@ -11,7 +11,9 @@
     "start": "vinext start",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "build:cvm": "vite build --config vite.config.static.ts",
+    "preview:cvm": "vite preview --config vite.config.static.ts --port 4173 --host"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
