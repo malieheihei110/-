@@ -26,6 +26,12 @@ type UploadRow = {
   size_bytes: number;
   sha256: string | null;
   status: "pending" | "ready" | "failed" | "deleted";
+  extraction_status: "pending" | "processing" | "succeeded" | "failed" | "unsupported";
+  extracted_text: string | null;
+  extracted_summary: string | null;
+  extraction_error: string | null;
+  extraction_metadata_json: string | null;
+  extracted_at: number | null;
   created_by: string;
   created_at: number;
   updated_at: number;
@@ -49,6 +55,14 @@ function serialize(row: UploadRow) {
     sizeBytes: row.size_bytes,
     sha256: row.sha256,
     status: row.status,
+    extractionStatus: row.extraction_status,
+    extractedText: row.extracted_text,
+    extractedSummary: row.extracted_summary,
+    extractionError: row.extraction_error,
+    extractionMetadata: row.extraction_metadata_json
+      ? JSON.parse(row.extraction_metadata_json)
+      : null,
+    extractedAt: row.extracted_at,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

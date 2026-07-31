@@ -3,6 +3,39 @@
 本手册把“中京智价”部署为腾讯云 CVM 上的单机 Next.js 服务。新系统先使用
 独立 beta 子域名，原静态站保持不变；验收完成后再切换主域名。
 
+## 最快操作地图
+
+先记住两个端口：
+
+- `3000`：现有静态站，整个灰度阶段继续保留，本文脚本不会停止或覆盖它；
+- `3001`：新系统，只监听 `127.0.0.1`，通过独立 beta 域名访问。
+
+代码推送到 GitHub 后，先在仓库页面点 `Actions`，确认最新一条 `CI` 是绿色对勾。
+然后只在腾讯云网页终端依次执行：
+
+```bash
+cd /srv/zhongjing-quote
+git checkout <已验收的commit或tag>
+bash deploy/tencent/deploy.sh
+bash deploy/tencent/health-check.sh http://127.0.0.1:3001
+```
+
+灰度验收通过后才切主域名。任何升级前先备份：
+
+```bash
+sudo bash deploy/tencent/backup.sh
+```
+
+如果新版本异常，先查看可回滚版本，再指定一个版本回滚：
+
+```bash
+sudo ls -1 /opt/zhongjing/releases
+sudo bash deploy/tencent/rollback.sh <release-id>
+```
+
+回滚脚本会先备份数据；如果指定版本启动失败，会自动恢复原应用版本。应用版本
+回滚不会删除 `/var/lib/zhongjing`，也不会动现有 3000 静态站。
+
 ## 1. 部署边界
 
 - 适用系统：Ubuntu/Debian、systemd、Nginx。
@@ -101,6 +134,21 @@ git status --short
 如果使用压缩包上传，必须排除 Windows 生成的 `node_modules`、`.next`、`data` 和
 真实 `.env`。服务器端仍要重新执行 `npm ci` 和 `npm run build`。
 
+### 2.5 确认 GitHub 自动检查通过
+
+仓库已经配置 GitHub Actions。每次推送和 Pull Request 都会在 Node.js 22 环境
+执行 `npm ci`、测试、类型检查、lint 和生产构建。
+
+在 GitHub 仓库页面：
+
+1. 点击顶部 `Actions`；
+2. 点击左侧 `CI`；
+3. 打开最上方、与准备部署的 commit 对应的一条记录；
+4. 看到 `verify` 右侧绿色对勾后，再把同一个 commit 部署到腾讯云。
+
+红色叉号表示检查没有通过，不要部署该 commit。GitHub CI 通过只证明代码检查
+通过，仍然需要第 7 节的真实角色灰度验收。
+
 ## 3. 配置生产环境
 
 创建环境目录并复制示例：
@@ -148,6 +196,44 @@ UPLOAD_GLOBAL_CAPACITY_BYTES=10737418240
 报价引用的本地文件删除时会同步移除物理文件；已被引用的文件删除请求返回 409。
 如需重置历史配额，必须由管理员在完成备份和审计后执行数据清理。
 
+### 3.1 需要 AI 草拟时配置 OpenAI
+
+AI 接口不是确定性计价和审批闭环的前置条件；未配置时，手工报价、服务端计价、
+审批和正式文件仍可使用。需要启用 AI 草拟时，在腾讯云网页终端执行：
+
+```bash
+sudo nano /etc/zhongjing/quote-agent.env
+```
+
+填写：
+
+```dotenv
+OPENAI_API_KEY=你的服务器端API密钥
+OPENAI_MODEL=你确认使用的模型ID
+OPENAI_BASE_URL=
+```
+
+注意：
+
+- `OPENAI_API_KEY` 只允许保存在 `/etc/zhongjing/quote-agent.env`，不要提交到 Git，
+  不要粘贴到聊天、工单或截图；
+- 启用 AI 时 `OPENAI_MODEL` 必填，系统不会偷偷选择默认模型；
+- `OPENAI_BASE_URL` 通常留空，此时使用 OpenAI 官方
+  `https://api.openai.com/v1`；只有使用已审核的兼容接口时才填写 HTTPS 地址；
+- 环境文件继续保持 `root:root`、权限 `0600`。
+
+保存后执行：
+
+```bash
+sudo chmod 0600 /etc/zhongjing/quote-agent.env
+sudo systemctl restart zhongjing-quote
+bash deploy/tencent/health-check.sh http://127.0.0.1:3001
+```
+
+然后登录系统，点击左下角 `进入管理后台`，再点击左侧 `系统设置`。页面顶部应显示
+`AI 已连接`；如果显示 `AI 未配置`，优先检查 Key、模型 ID 和服务日志，不要在前端
+页面填写或暴露密钥。
+
 ## 4. 构建并发布应用
 
 部署脚本会依次完成：
@@ -166,7 +252,7 @@ UPLOAD_GLOBAL_CAPACITY_BYTES=10737418240
 cd /srv/zhongjing-quote
 bash deploy/tencent/deploy.sh
 sudo systemctl status zhongjing-quote --no-pager
-curl -fsS http://127.0.0.1:3001/api/health
+bash deploy/tencent/health-check.sh http://127.0.0.1:3001
 ```
 
 正常响应会包含：
@@ -180,6 +266,17 @@ curl -fsS http://127.0.0.1:3001/api/health
 ```bash
 sudo journalctl -u zhongjing-quote -n 100 --no-pager
 ```
+
+`health-check.sh` 同时检查 `/api/health` 和未登录的登录页/首页入口。退出码含义：
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 全部通过 |
+| `10` | 参数或服务器依赖错误 |
+| `20` | `/api/health` 无法访问或 HTTP 状态错误 |
+| `21` | 健康接口内容不是 `healthy/sqlite` |
+| `30` | 登录页/首页入口无法访问或 HTTP 状态错误 |
+| `31` | 页面缺少“中京智价”标识 |
 
 脚本默认拒绝部署脏 Git 工作区。应先提交发布版本，不建议使用
 `ALLOW_DIRTY=1` 绕过。
@@ -303,26 +400,58 @@ sudo systemctl reload nginx
 
 不要删除 `/var/lib/zhongjing`。Nginx 回滚不会回滚或丢失新系统数据。
 
-## 9. 备份与升级
+## 9. 备份、升级与应用回滚
 
-SQLite 使用 WAL 模式，不能在持续写入时只复制主 `.sqlite` 文件。在线备份使用：
+### 9.1 手工备份
+
+SQLite 使用 WAL 模式，不能在持续写入时只复制主 `.sqlite` 文件。使用仓库内的
+备份脚本：
 
 ```bash
-backup_dir="/var/backups/zhongjing/$(date +%F-%H%M%S)"
-sudo install -d -o root -g root -m 0700 "$backup_dir"
-sudo sqlite3 /var/lib/zhongjing/db/quote-agent.sqlite \
-  ".timeout 5000" \
-  ".backup '$backup_dir/quote-agent.sqlite'"
-sudo tar -C /var/lib/zhongjing -czf "$backup_dir/uploads.tar.gz" uploads
-sudo ls -lh "$backup_dir"
+cd /srv/zhongjing-quote
+sudo bash deploy/tencent/backup.sh
+sudo ls -lh /var/backups/zhongjing
 ```
 
-至少保留异机备份，并定期演练恢复。数据库和上传目录要一起纳入备份计划。
+脚本默认会短暂停止新系统服务，分别备份并校验：
+
+- `quote-agent.sqlite`；
+- 原始上传文件 `uploads.tar.gz`；
+- 正式出具文件 `generated-documents.tar.gz`；
+- 包含来源与 SHA-256 的 `MANIFEST.txt`。
+
+每个备份目录使用 UTC 时间戳，例如 `20260731T020000Z`。默认保留 14 天，可在
+单次执行时调整：
+
+```bash
+sudo BACKUP_RETENTION_DAYS=30 bash deploy/tencent/backup.sh
+```
+
+备份只会暂停 `zhongjing-quote`（3001），不会停止现有 3000 静态站。除了本机
+备份，至少还要把备份目录同步到一台异机或腾讯云 COS，并定期演练恢复。
+
+### 9.2 每天自动备份
+
+在腾讯云终端执行 `sudo crontab -e`，在编辑器最后新增一行：
+
+```cron
+15 2 * * * cd /srv/zhongjing-quote && BACKUP_RETENTION_DAYS=14 bash deploy/tencent/backup.sh >> /var/log/zhongjing-backup.log 2>&1
+```
+
+保存后执行：
+
+```bash
+sudo crontab -l
+sudo tail -n 50 /var/log/zhongjing-backup.log
+```
+
+### 9.3 升级
 
 升级前：
 
 ```bash
 cd /srv/zhongjing-quote
+sudo bash deploy/tencent/backup.sh
 git fetch --all --tags
 git checkout <新的已验收commit或tag>
 git status --short
@@ -331,6 +460,33 @@ bash deploy/tencent/deploy.sh
 
 脚本不会自动删除旧 release，便于应用版本回退。数据库迁移属于持久状态，未来
 新增迁移前仍需先备份数据库与上传文件。
+
+### 9.4 回滚到指定 release
+
+先列出已有版本：
+
+```bash
+sudo ls -1 /opt/zhongjing/releases
+```
+
+复制目标目录名作为 `release-id`，例如：
+
+```bash
+cd /srv/zhongjing-quote
+sudo bash deploy/tencent/rollback.sh 20260731020000-a1b2c3d4e5f6
+```
+
+回滚脚本只接受发布目录中的安全版本名，并确认目标包含 `server.js`。执行顺序是：
+
+1. 停止新系统 3001 服务；
+2. 备份 SQLite、上传文件和正式出具文件；
+3. 原子切换 `/opt/zhongjing/current`；
+4. 重启并检查接口和登录页/首页入口；
+5. 指定版本检查失败时自动恢复原应用版本。
+
+该操作回滚应用代码，不自动回退数据库迁移，也不恢复历史数据。需要恢复数据时
+必须先保留当前数据，并按已演练的恢复流程处理。回滚过程中现有 3000 静态站继续
+运行。
 
 ## 10. 上线结论
 

@@ -8,7 +8,7 @@ import {
 import { requireUser } from "@/lib/server/auth";
 import { writeAudit } from "@/lib/server/audit";
 import { getSqlite } from "@/lib/server/database";
-import { notFound } from "@/lib/server/errors";
+import { badRequest, conflict, notFound } from "@/lib/server/errors";
 import { requireRole } from "@/lib/server/rbac";
 import {
   enumValue,
@@ -91,29 +91,65 @@ export async function POST(request: Request) {
     const actor = await requireUser();
     requireRole(actor, "technical_reviewer", "admin");
     const body = await readJsonObject(request);
+    if (
+      body.importExtractedContent !== undefined &&
+      typeof body.importExtractedContent !== "boolean"
+    ) {
+      badRequest("importExtractedContent必须是布尔值");
+    }
+    const importExtractedContent = body.importExtractedContent === true;
+    if (importExtractedContent && actor.role !== "admin") {
+      requireRole(actor, "admin");
+    }
     const title = requiredString(body.title, "title", { max: 200 });
     const category = requiredString(body.category, "category", { max: 80 });
-    const content = requiredString(body.content, "content", {
-      max: 500_000,
-    });
     const sourceUploadId = optionalString(
       body.sourceUploadId,
       "sourceUploadId",
       64,
     );
+    if (importExtractedContent && !sourceUploadId) {
+      badRequest(
+        "从解析结果入库时必须提供sourceUploadId",
+        "SOURCE_UPLOAD_REQUIRED",
+      );
+    }
     const status =
       body.status === undefined
         ? "draft"
         : enumValue(body.status, "status", KNOWLEDGE_STATUSES);
     const database = getSqlite();
-    if (
-      sourceUploadId &&
-      !database
-        .prepare("SELECT 1 FROM uploads WHERE id = ? AND status != 'deleted'")
-        .get(sourceUploadId)
-    ) {
+    const sourceUpload = sourceUploadId
+      ? database
+          .prepare(
+            `SELECT status, extraction_status, extracted_text
+             FROM uploads WHERE id = ? AND status != 'deleted'`,
+          )
+          .get(sourceUploadId) as
+          | {
+              status: string;
+              extraction_status: string;
+              extracted_text: string | null;
+            }
+          | undefined
+      : undefined;
+    if (sourceUploadId && !sourceUpload) {
       notFound("关联的上传文件不存在");
     }
+    if (
+      importExtractedContent &&
+      (sourceUpload?.status !== "ready" ||
+        sourceUpload.extraction_status !== "succeeded" ||
+        !sourceUpload.extracted_text)
+    ) {
+      conflict("上传文件尚未成功解析，不能转入知识库", "EXTRACTION_NOT_READY");
+    }
+    if (importExtractedContent && body.content !== undefined) {
+      badRequest("从解析结果入库时不能同时提交content");
+    }
+    const content = importExtractedContent
+      ? sourceUpload!.extracted_text!
+      : requiredString(body.content, "content", { max: 500_000 });
 
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -144,7 +180,14 @@ export async function POST(request: Request) {
           action: "knowledge.create",
           entityType: "knowledge",
           entityId: id,
-          after: { title, category, status, sourceUploadId, version: 1 },
+          after: {
+            title,
+            category,
+            status,
+            sourceUploadId,
+            version: 1,
+            importedFromExtraction: importExtractedContent,
+          },
           requestId: operationRequestId,
         },
         database,

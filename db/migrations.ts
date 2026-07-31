@@ -247,6 +247,34 @@ const migrations: Migration[] = [
         ON login_rate_limits(updated_at);
     `,
   },
+  {
+    version: 4,
+    sql: `
+      ALTER TABLE uploads
+        ADD COLUMN extraction_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+          extraction_status IN (
+            'pending',
+            'processing',
+            'succeeded',
+            'failed',
+            'unsupported'
+          )
+        );
+      ALTER TABLE uploads
+        ADD COLUMN extracted_text TEXT;
+      ALTER TABLE uploads
+        ADD COLUMN extracted_summary TEXT;
+      ALTER TABLE uploads
+        ADD COLUMN extraction_error TEXT;
+      ALTER TABLE uploads
+        ADD COLUMN extraction_metadata_json TEXT;
+      ALTER TABLE uploads
+        ADD COLUMN extracted_at INTEGER;
+
+      CREATE INDEX uploads_extraction_status_idx
+        ON uploads(extraction_status, updated_at);
+    `,
+  },
 ];
 
 export function migrateDatabase(database: SqliteDatabase): void {

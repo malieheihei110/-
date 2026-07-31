@@ -22,6 +22,43 @@ export type SessionUser = {
   role: UserRoleCode;
 };
 
+export type AiServiceStatus = {
+  configured: boolean;
+  model: string | null;
+  baseUrlMode: "official" | "custom";
+};
+
+export type AiQuoteDraftResult = {
+  draft: {
+    customerName: string;
+    serviceType: "职业卫生现状评价";
+    projectAddress: string | null;
+    facts: {
+      requirements: string;
+      expertReviewMode: "required" | "conditional" | "not_required";
+      workplaceSummary: string | null;
+      hazardFactors: string[];
+      employeeCount: number | null;
+      sourceKnowledgeItemIds: string[];
+    };
+    scope: { confirmed: false };
+    changeReason: "AI草拟，待人工确认";
+  };
+  pricing: {
+    pricingRuleVersion: string;
+    currency: "CNY";
+    taxRateBps: number;
+    taxInclusive: boolean;
+    estimatedWorkdays: number;
+    totalAmountFen: number;
+    lineItems: Array<{
+      itemName: string;
+      amountFen: number;
+    }>;
+  };
+  warnings: string[];
+};
+
 export class ApiClientError extends Error {
   constructor(
     message: string,
@@ -373,10 +410,14 @@ export async function loadConsoleSnapshot(user: SessionUser): Promise<ConsoleSna
 export async function uploadFile(file: File) {
   const form = new FormData();
   form.set("file", file);
-  return apiRequest<{ id: string; originalName: string; status: string }>(
-    "/api/uploads/file",
-    { method: "POST", body: form },
-  );
+  return apiRequest<{
+    id: string;
+    originalName: string;
+    status: string;
+    extractionStatus: "succeeded" | "failed" | "unsupported";
+    extractedSummary: string | null;
+    extractionError: string | null;
+  }>("/api/uploads/file", { method: "POST", body: form });
 }
 
 export async function createKnowledge(input: {
@@ -386,12 +427,21 @@ export async function createKnowledge(input: {
   file?: File | null;
 }) {
   const upload = input.file ? await uploadFile(input.file) : null;
+  const manualContent = input.content.trim();
+  if (!manualContent && upload?.extractionStatus !== "succeeded") {
+    throw new ApiClientError(
+      upload?.extractionError || "该文件无法自动解析，请填写知识摘要后再保存",
+      422,
+      "EXTRACTION_NOT_READY",
+    );
+  }
   return apiRequest("/api/knowledge", {
     method: "POST",
     json: {
       title: input.title,
       category: input.category,
-      content: input.content || `原始文件：${upload?.originalName || "无"}`,
+      content: manualContent || undefined,
+      importExtractedContent: !manualContent && Boolean(upload),
       sourceUploadId: upload?.id,
       status: "published",
     },
@@ -443,6 +493,20 @@ export async function changeOwnPassword(
   await apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
     method: "PATCH",
     json: { currentPassword, password },
+  });
+}
+
+export async function getAiServiceStatus(): Promise<AiServiceStatus> {
+  return apiRequest<AiServiceStatus>("/api/ai/status");
+}
+
+export async function draftOccupationalHealthQuote(
+  requirements: string,
+  knowledgeItemIds: string[] = [],
+): Promise<AiQuoteDraftResult> {
+  return apiRequest<AiQuoteDraftResult>("/api/ai/quote-draft", {
+    method: "POST",
+    json: { requirements, knowledgeItemIds },
   });
 }
 

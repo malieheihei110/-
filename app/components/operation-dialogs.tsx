@@ -9,6 +9,7 @@ import {
   createOccupationalHealthQuote,
   createTemplate,
   createUser,
+  draftOccupationalHealthQuote,
   type SessionUser,
   type UserRoleCode,
 } from "./system-client";
@@ -68,12 +69,46 @@ export function NewQuoteDialog({
   const [expertReviewMode, setExpertReviewMode] = useState<"required" | "conditional" | "not_required">("conditional");
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiDrafting, setAiDrafting] = useState(false);
+  const [aiResultNote, setAiResultNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (open) firstFieldRef.current?.focus();
   }, [open]);
+
+  async function generateAiDraft() {
+    const prompt = aiPrompt.trim();
+    if (prompt.length < 20) {
+      setError("请先用一句话说明客户、地址、生产情况和已知需求（至少20个字）");
+      return;
+    }
+    setAiDrafting(true);
+    setAiResultNote("");
+    setError("");
+    try {
+      const result = await draftOccupationalHealthQuote(prompt);
+      setCustomerName(result.draft.customerName);
+      setProjectAddress(result.draft.projectAddress || "");
+      setRequirements(result.draft.facts.requirements);
+      setExpertReviewMode(result.draft.facts.expertReviewMode);
+      const amount = new Intl.NumberFormat("zh-CN", {
+        style: "currency",
+        currency: "CNY",
+        maximumFractionDigits: 0,
+      }).format(result.pricing.totalAmountFen / 100);
+      const warningText = result.warnings.length
+        ? `；仍需确认：${result.warnings.join("、")}`
+        : "";
+      setAiResultNote(`草稿已填入，规则试算 ${amount}${warningText}`);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setAiDrafting(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -99,6 +134,8 @@ export function NewQuoteDialog({
       setExpertReviewMode("conditional");
       setScopeConfirmed(false);
       setFile(null);
+      setAiPrompt("");
+      setAiResultNote("");
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -116,6 +153,34 @@ export function NewQuoteDialog({
     >
       <form onSubmit={submit}>
         {error && <div className="form-error" role="alert">{error}</div>}
+        <section className="ai-draft-panel">
+          <div className="ai-draft-heading">
+            <span className="ai-draft-icon"><AppIcon name="activity" /></span>
+            <div>
+              <strong>先用一句话生成草稿</strong>
+              <p>AI 只整理客户信息和服务事实，价格仍由系统规则计算。</p>
+            </div>
+          </div>
+          <textarea
+            aria-label="客户需求描述"
+            onChange={(event) => setAiPrompt(event.target.value)}
+            placeholder="例如：给斯拓恩（广州）新能源有限公司做职业卫生现状评价，地址在广州，专家评审按实际发生，客户希望35个工作日完成。"
+            rows={3}
+            value={aiPrompt}
+          />
+          <div className="ai-draft-actions">
+            <span>{aiResultNote || "生成后仍需人工核对范围并勾选确认。"}</span>
+            <button
+              className="button button-secondary"
+              disabled={aiDrafting}
+              onClick={() => void generateAiDraft()}
+              type="button"
+            >
+              {aiDrafting ? "正在理解…" : "生成并填入"}
+            </button>
+          </div>
+        </section>
+        <div className="dialog-divider-label"><span>核对或手工填写</span></div>
         <label className="field">
           <span>客户名称 *</span>
           <input ref={firstFieldRef} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="请输入企业全称" required />
@@ -165,10 +230,12 @@ export function NewQuoteDialog({
 
 export function KnowledgeDialog({
   open,
+  allowAutomaticImport,
   onClose,
   onCompleted,
 }: {
   open: boolean;
+  allowAutomaticImport: boolean;
   onClose: () => void;
   onCompleted: () => void | Promise<void>;
 }) {
@@ -183,6 +250,10 @@ export function KnowledgeDialog({
     event.preventDefault();
     if (!content.trim() && !file) {
       setError("请填写知识摘要或选择原始文件");
+      return;
+    }
+    if (!content.trim() && file && !allowAutomaticImport) {
+      setError("技术审核人可上传附件，但自动解析整篇内容入库需要管理员操作；请先填写知识摘要");
       return;
     }
     setSubmitting(true);
@@ -201,13 +272,13 @@ export function KnowledgeDialog({
   }
 
   return (
-    <DialogShell description="上传的原始文件会保留哈希、上传人和版本记录。" eyebrow="知识治理" onClose={onClose} open={open} title="添加企业知识">
+    <DialogShell description="上传的原始文件会保留哈希、上传人和版本记录；管理员可直接把PDF、Word或文本解析入库。" eyebrow="知识治理" onClose={onClose} open={open} title="添加企业知识">
       <form onSubmit={submit}>
         {error && <div className="form-error" role="alert">{error}</div>}
         <label className="field"><span>标题 *</span><input value={title} onChange={(event) => setTitle(event.target.value)} required /></label>
         <label className="field"><span>分类</span><select value={category} onChange={(event) => setCategory(event.target.value)}><option>服务标准</option><option>技术知识</option><option>商务口径</option><option>交付规范</option></select></label>
-        <label className="field"><span>知识摘要</span><textarea rows={5} value={content} onChange={(event) => setContent(event.target.value)} placeholder="说明适用范围、关键口径和复核要求" /></label>
-        <label className="upload-placeholder"><AppIcon name="file" /><div><strong>{file ? file.name : "选择原始文件（可选）"}</strong><span>PDF、Word、Excel、图片、文本</span></div><span className="button button-secondary">选择文件</span><input hidden type="file" onChange={(event) => setFile(event.target.files?.[0] || null)} /></label>
+        <label className="field"><span>知识摘要</span><textarea rows={5} value={content} onChange={(event) => setContent(event.target.value)} placeholder={allowAutomaticImport ? "可填写人工摘要；留空时将自动解析所选文件全文" : "请填写适用范围、关键口径和复核要求"} /></label>
+        <label className="upload-placeholder"><AppIcon name="file" /><div><strong>{file ? file.name : "选择原始文件（可选）"}</strong><span>支持自动解析 PDF、DOCX、TXT、Markdown、CSV、JSON</span></div><span className="button button-secondary">选择文件</span><input accept=".pdf,.docx,.txt,.md,.csv,.json" hidden type="file" onChange={(event) => setFile(event.target.files?.[0] || null)} /></label>
         <div className="dialog-actions"><button className="button button-secondary" onClick={onClose} type="button">取消</button><button className="button button-primary" disabled={submitting} type="submit">{submitting ? "正在保存…" : "保存并发布"}</button></div>
       </form>
     </DialogShell>

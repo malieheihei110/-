@@ -78,6 +78,10 @@ export async function GET(request: Request) {
           u.size_bytes AS sizeBytes,
           u.sha256,
           u.status,
+          u.extraction_status AS extractionStatus,
+          u.extracted_summary AS extractedSummary,
+          u.extraction_error AS extractionError,
+          u.extracted_at AS extractedAt,
           u.created_by AS createdBy,
           u.created_at AS createdAt,
           u.updated_at AS updatedAt
@@ -168,6 +172,7 @@ export async function POST(request: Request) {
         mimeType,
         sizeBytes,
         status: "pending",
+        extractionStatus: "pending",
       },
       { status: 201 },
     );

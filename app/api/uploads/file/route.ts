@@ -6,6 +6,11 @@ import { requireUser } from "@/lib/server/auth";
 import { writeAudit } from "@/lib/server/audit";
 import { getSqlite } from "@/lib/server/database";
 import { badRequest } from "@/lib/server/errors";
+import {
+  DocumentExtractionError,
+  extractDocument,
+  supportsDocumentExtraction,
+} from "@/lib/server/document-extraction";
 import { resolveStoredObject } from "@/lib/server/storage";
 import { assertUploadLimits } from "@/lib/server/upload-limits";
 
@@ -23,6 +28,7 @@ const ALLOWED_EXTENSIONS = new Set([
   ".txt",
   ".md",
   ".csv",
+  ".json",
 ]);
 
 function maxUploadBytes(): number {
@@ -38,6 +44,14 @@ function safeName(originalName: string): string {
     .replace(/[\\/:*?"<>|\u0000-\u001F]/g, "_")
     .replace(/\s+/g, "_")
     .slice(-120) || "file";
+}
+
+function extractionError(error: unknown): { code: string; message: string } {
+  if (error instanceof DocumentExtractionError) {
+    return { code: error.code, message: error.message.slice(0, 2_000) };
+  }
+  console.error("[upload] document extraction failed", error);
+  return { code: "EXTRACTION_FAILED", message: "文件解析失败，原文件已保留" };
 }
 
 export async function POST(request: Request) {
@@ -115,12 +129,17 @@ export async function POST(request: Request) {
       });
       await writeFile(/* turbopackIgnore: true */ target, bytes, { flag: "wx" });
       database.prepare(
-        "UPDATE uploads SET status = 'ready', updated_at = ? WHERE id = ?",
-      ).run(Date.now(), id);
+        `UPDATE uploads
+         SET status = 'ready', extraction_status = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(supportsDocumentExtraction(candidate.name) ? "processing" : "unsupported", Date.now(), id);
     } catch (error) {
       database.prepare(
-        "UPDATE uploads SET status = 'failed', updated_at = ? WHERE id = ?",
-      ).run(Date.now(), id);
+        `UPDATE uploads
+         SET status = 'failed', extraction_status = 'failed',
+             extraction_error = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run("文件保存失败，无法解析", Date.now(), id);
       throw error;
     }
 
@@ -133,6 +152,82 @@ export async function POST(request: Request) {
       requestId: operationRequestId,
     });
 
+    let extractionStatus: "succeeded" | "failed" | "unsupported";
+    let extractedSummary: string | null = null;
+    let extractionFailure: string | null = null;
+    if (!supportsDocumentExtraction(candidate.name)) {
+      extractionStatus = "unsupported";
+      extractionFailure = "该文件类型暂不支持文本解析";
+      database.prepare(
+        `UPDATE uploads
+         SET extraction_error = ?, extracted_at = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(extractionFailure, Date.now(), Date.now(), id);
+    } else {
+      try {
+        const extracted = await extractDocument({
+          bytes,
+          fileName: candidate.name,
+          mimeType,
+        });
+        const extractedAt = Date.now();
+        database.prepare(
+          `UPDATE uploads
+           SET extraction_status = 'succeeded', extracted_text = ?,
+               extracted_summary = ?, extraction_error = NULL,
+               extraction_metadata_json = ?, extracted_at = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(
+          extracted.text,
+          extracted.summary,
+          JSON.stringify(extracted.metadata),
+          extractedAt,
+          extractedAt,
+          id,
+        );
+        extractionStatus = "succeeded";
+        extractedSummary = extracted.summary;
+        writeAudit({
+          actorUserId: actor.id,
+          action: "upload.extraction.succeeded",
+          entityType: "upload",
+          entityId: id,
+          after: {
+            format: extracted.format,
+            extractedCharacters: extracted.text.length,
+            truncated: extracted.truncated,
+          },
+          requestId: operationRequestId,
+        });
+      } catch (error) {
+        const failure = extractionError(error);
+        const extractedAt = Date.now();
+        database.prepare(
+          `UPDATE uploads
+           SET extraction_status = 'failed', extracted_text = NULL,
+               extracted_summary = NULL, extraction_error = ?,
+               extraction_metadata_json = ?, extracted_at = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(
+          failure.message,
+          JSON.stringify({ code: failure.code }),
+          extractedAt,
+          extractedAt,
+          id,
+        );
+        extractionStatus = "failed";
+        extractionFailure = failure.message;
+        writeAudit({
+          actorUserId: actor.id,
+          action: "upload.extraction.failed",
+          entityType: "upload",
+          entityId: id,
+          after: { code: failure.code },
+          requestId: operationRequestId,
+        });
+      }
+    }
+
     return apiSuccess({
       id,
       originalName: candidate.name,
@@ -141,6 +236,9 @@ export async function POST(request: Request) {
       sizeBytes: candidate.size,
       sha256,
       status: "ready",
+      extractionStatus,
+      extractedSummary,
+      extractionError: extractionFailure,
     }, { status: 201 });
   } catch (error) {
     return apiError(error);

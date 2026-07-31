@@ -20,6 +20,7 @@ import {
 import {
   advanceQuote,
   decideApproval,
+  getAiServiceStatus,
   getSession,
   getSystemHealth,
   issueQuote,
@@ -28,6 +29,7 @@ import {
   logout,
   quoteExportUrl,
   setUserActive,
+  type AiServiceStatus,
   type SessionUser,
 } from "./components/system-client";
 
@@ -1028,10 +1030,13 @@ function RulesAdminView({ snapshot }: { snapshot: ConsoleSnapshot }) {
 }
 
 function SettingsAdminView({
+  aiStatus,
   settings,
 }: {
+  aiStatus: AiServiceStatus | null;
   settings: Record<string, boolean>;
 }) {
+  const aiConfigured = aiStatus?.configured === true;
   const settingGroups = [
     {
       title: "报价与审批",
@@ -1051,17 +1056,19 @@ function SettingsAdminView({
     },
     {
       title: "智能体边界",
-      description: "AI 接口尚未配置；以下是接入时必须落实的门禁。",
+      description: aiConfigured
+        ? `AI 草拟接口已连接（${aiStatus.model || "模型由环境变量指定"}），价格和审批门禁仍由服务端执行。`
+        : "AI 草拟接口尚未配置；手工报价、审批和正式文件仍可正常使用。",
       items: [
         {
           key: "showSources",
-          label: "知识来源追溯（待接入）",
-          detail: "接入 AI 后，抽取结果和方案建议必须显示内部资料来源。",
+          label: "知识来源追溯",
+          detail: "AI 草稿记录实际采用的已发布知识，未找到来源时给出提示。",
         },
         {
           key: "manualConfirmation",
-          label: "AI 建议人工确认（待接入）",
-          detail: "接入 AI 后，未经确认的检测点位、税费与交付周期不能进入正式计价。",
+          label: "AI 草稿必须人工确认",
+          detail: "AI 只能填草稿；未经人工确认的范围不能进入正式审批和签发。",
         },
       ],
     },
@@ -1072,8 +1079,8 @@ function SettingsAdminView({
       <PageHeading
         eyebrow="管理后台 / 系统"
         title="系统策略与接入边界"
-        description="审批与计价策略已由服务端执行；AI 相关能力会在配置接口后启用。"
-        actions={<StatusPill>规则已启用</StatusPill>}
+        description="审批、计价和 AI 草拟边界均由服务端执行，密钥只允许通过服务器环境变量配置。"
+        actions={<StatusPill>{aiConfigured ? "AI 已连接" : "AI 未配置"}</StatusPill>}
       />
       <div className="settings-layout">
         {settingGroups.map((group) => (
@@ -1104,11 +1111,13 @@ function SettingsAdminView({
           </section>
         ))}
         <aside className="settings-note">
-          <AppIcon name="shield" />
+          <AppIcon name={aiConfigured ? "check" : "shield"} />
           <div>
-            <strong>当前 AI 接口尚未配置</strong>
+            <strong>{aiConfigured ? "AI 草拟可以使用" : "当前 AI 接口尚未配置"}</strong>
             <p>
-              当前系统只执行确定性计价、角色审批和审计留痕；AI 接入后仍不得绕过这些服务端门禁。
+              {aiConfigured
+                ? `连接方式：${aiStatus.baseUrlMode === "custom" ? "兼容接口" : "OpenAI 官方接口"}。模型不接收也不返回可直接落账的价格。`
+                : "配置 OPENAI_API_KEY 和 OPENAI_MODEL 后即可启用；未配置时不会影响确定性计价、角色审批和审计留痕。"}
             </p>
           </div>
         </aside>
@@ -1230,11 +1239,12 @@ export default function Home() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [notice, setNotice] = useState("");
+  const [aiStatus, setAiStatus] = useState<AiServiceStatus | null>(null);
   const [settings] = useState<Record<string, boolean>>({
     requireTechnicalReview: true,
     invalidateApproval: true,
-    showSources: false,
-    manualConfirmation: false,
+    showSources: true,
+    manualConfirmation: true,
   });
 
   const activeTitle = workspaceMode === "business" ? businessTitles[businessView] : adminTitles[adminView];
@@ -1298,6 +1308,21 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (!sessionUser) return;
+    let cancelled = false;
+    void getAiServiceStatus()
+      .then((status) => {
+        if (!cancelled) setAiStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setAiStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionUser]);
+
+  useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       setSidebarOpen(false);
@@ -1344,6 +1369,7 @@ export default function Home() {
     setProfileOpen(false);
     setPasswordOpen(false);
     setSessionUser(null);
+    setAiStatus(null);
     setWorkspaceMode("business");
     installSnapshot(emptySnapshot);
   }
@@ -1486,14 +1512,14 @@ export default function Home() {
             {workspaceMode === "business" && businessView === "approvals" && <ApprovalsView onDecision={(approval, decision) => void handleDecision(approval, decision)} onSelectApproval={setSelectedApprovalId} selectedApprovalId={selectedApprovalId} snapshot={snapshot} />}
             {workspaceMode === "admin" && adminView === "users" && <UsersAdminView onAdd={() => setUserOpen(true)} onToggle={(user) => void handleToggleUser(user)} snapshot={snapshot} />}
             {workspaceMode === "admin" && adminView === "rules" && <RulesAdminView snapshot={snapshot} />}
-            {workspaceMode === "admin" && adminView === "settings" && <SettingsAdminView settings={settings} />}
+            {workspaceMode === "admin" && adminView === "settings" && <SettingsAdminView aiStatus={aiStatus} settings={settings} />}
             {workspaceMode === "admin" && adminView === "audit" && <AuditAdminView snapshot={snapshot} />}
           </main>
         </div>
       </div>
 
       <NewQuoteDialog onClose={() => setNewQuoteOpen(false)} onCompleted={async (quoteId) => { setNewQuoteOpen(false); await refreshSnapshot(); setSelectedQuoteId(quoteId); setWorkspaceMode("business"); setBusinessView("quotes"); showNotice("报价草稿已创建，金额由服务端规则生成"); }} open={newQuoteOpen} />
-      <KnowledgeDialog onClose={() => setKnowledgeOpen(false)} onCompleted={async () => { setKnowledgeOpen(false); await refreshSnapshot(); showNotice("知识已入库并发布"); }} open={knowledgeOpen} />
+      <KnowledgeDialog allowAutomaticImport={sessionUser.role === "admin"} onClose={() => setKnowledgeOpen(false)} onCompleted={async () => { setKnowledgeOpen(false); await refreshSnapshot(); showNotice("知识已入库并发布"); }} open={knowledgeOpen} />
       <TemplateDialog onClose={() => setTemplateOpen(false)} onCompleted={async () => { setTemplateOpen(false); await refreshSnapshot(); showNotice("模板已保存"); }} open={templateOpen} />
       <UserDialog onClose={() => setUserOpen(false)} onCompleted={async () => { setUserOpen(false); await refreshSnapshot(); showNotice("企业成员已创建"); }} open={userOpen} />
       <ChangePasswordDialog
