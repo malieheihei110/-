@@ -94,6 +94,7 @@ export async function POST(
         `SELECT
           id AS versionId,
           facts_json AS factsJson,
+          scope_json AS scopeJson,
           pricing_rule_version AS pricingRuleVersion,
           document_template_version AS documentTemplateVersion,
           document_template_name AS documentTemplateName,

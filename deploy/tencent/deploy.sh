@@ -70,6 +70,14 @@ if (( node_major < 22 || (node_major == 22 && node_minor < 13) )); then
   fail "Node.js ${node_version} 过旧，需要 >= 22.13.0；建议使用与验收环境一致的 Node 24.x"
 fi
 
+[[ -x /usr/local/bin/node22 ]] \
+  || fail "systemd service requires /usr/local/bin/node22"
+service_node_version="$(/usr/local/bin/node22 -p 'process.versions.node')"
+IFS=. read -r service_node_major service_node_minor _ <<< "${service_node_version}"
+if (( service_node_major < 22 || (service_node_major == 22 && service_node_minor < 13) )); then
+  fail "/usr/local/bin/node22 ${service_node_version} is too old; >= 22.13.0 is required"
+fi
+
 if [[ -d "${REPO_ROOT}/.git" && "${ALLOW_DIRTY:-0}" != "1" ]]; then
   git_status="$(git -C "${REPO_ROOT}" status --porcelain)"
   [[ -z "${git_status}" ]] \

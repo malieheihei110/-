@@ -1,6 +1,10 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  approvalSeparationReason,
+  canUserReviewApprovalStage,
+} from "@/lib/quote/approval-separation";
 import { AppIcon, type AppIconName } from "./components/app-icon";
 import {
   type ApprovalRecord,
@@ -260,10 +264,12 @@ function OverviewView({
         title={`欢迎回来，${user.displayName}`}
         description="这里汇总你今天需要推进的项目、报价和审批。"
         actions={
-          <button className="button button-primary" onClick={onNewQuote}>
-            <AppIcon name="plus" />
-            新建报价
-          </button>
+          user.role === "sales" ? (
+            <button className="button button-primary" onClick={onNewQuote}>
+              <AppIcon name="plus" />
+              新建报价
+            </button>
+          ) : null
         }
       />
       <SystemBoundary />
@@ -412,10 +418,12 @@ function ProjectsView({
   snapshot,
   onNewQuote,
   onOpen,
+  canCreate,
 }: {
   snapshot: ConsoleSnapshot;
   onNewQuote: () => void;
   onOpen: (projectId: string) => void;
+  canCreate: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"全部" | "进行中" | "待启动" | "已归档">("全部");
@@ -433,10 +441,12 @@ function ProjectsView({
         title="项目管理"
         description="以客户项目为主线，集中查看服务范围、报价进度和责任人。"
         actions={
-          <button className="button button-primary" onClick={onNewQuote}>
-            <AppIcon name="plus" />
-            新建项目
-          </button>
+          canCreate ? (
+            <button className="button button-primary" onClick={onNewQuote}>
+              <AppIcon name="plus" />
+              新建项目
+            </button>
+          ) : null
         }
       />
 
@@ -586,7 +596,7 @@ function QuotesView({
         eyebrow="业务工作台 / 报价"
         title="报价管理"
         description="查看报价状态、金额依据和审批进度，所有正式操作均保留版本。"
-        actions={<button className="button button-primary" onClick={onNewQuote}><AppIcon name="plus" />新建报价</button>}
+        actions={canOperate ? <button className="button button-primary" onClick={onNewQuote}><AppIcon name="plus" />新建报价</button> : null}
       />
 
       <div className="quote-management-layout">
@@ -613,7 +623,7 @@ function QuotesView({
         <aside className="panel quote-inspector">
           {selectedQuote ? (
             <>
-              <div className="inspector-heading"><div><span className="record-code">{selectedQuote.quoteNo || selectedQuote.id}</span><StatusPill>{selectedQuote.status}</StatusPill></div><button className="icon-button" aria-label="下载报价预览" onClick={() => onExport(selectedQuote, false)}><AppIcon name="download" /></button></div>
+              <div className="inspector-heading"><div><span className="record-code">{selectedQuote.quoteNo || selectedQuote.id}</span><StatusPill>{selectedQuote.status}</StatusPill></div><button className="icon-button" aria-label="在线预览报价" onClick={() => onExport(selectedQuote, false)}><AppIcon name="download" /></button></div>
               <h2>{selectedQuote.company}</h2><p>{selectedQuote.project}</p>
               <div className="inspector-amount"><span>当前报价（含税）</span><strong>{selectedQuote.amount}</strong><small>规则版本 OH-CURRENT-1.0</small></div>
               <div className="workflow-rail" aria-label="报价进度">
@@ -629,7 +639,7 @@ function QuotesView({
               ) : (
                 <button className="button button-primary inspector-primary" disabled={!canAdvance} onClick={() => onAdvance(selectedQuote)}>{primaryLabel}<AppIcon name="arrow-right" /></button>
               )}
-              <button className="button button-secondary" onClick={() => onExport(selectedQuote, false)}>下载预览版</button>
+              <button className="button button-secondary" onClick={() => onExport(selectedQuote, false)}>在线预览</button>
             </>
           ) : <EmptyState title="选择一份报价" description="创建报价后，可在这里提交审批和导出文件。" />}
         </aside>
@@ -804,11 +814,35 @@ function TemplatesView({ snapshot, onAdd }: { snapshot: ConsoleSnapshot; onAdd: 
   );
 }
 
+function approvalDecisionBlockReason(
+  user: SessionUser,
+  approval: ApprovalRecord,
+): string | null {
+  if (!approval.stageCode) return "审批阶段信息不完整，请刷新后重试";
+  if (!canUserReviewApprovalStage(user.role, approval.stageCode)) {
+    return user.role === "admin"
+      ? "系统管理员仅可管理账号和查看流程，不能代替技术或商务审批"
+      : `当前账号不是${approval.kind}角色，不能处理此事项`;
+  }
+  if (!approval.ownerUserId || !approval.versionCreatedByUserId) {
+    return "职责分离信息不完整，请刷新后重试";
+  }
+  return approvalSeparationReason({
+    actorUserId: user.id,
+    ownerUserId: approval.ownerUserId,
+    versionCreatedByUserId: approval.versionCreatedByUserId,
+    technicalReviewerUserId: approval.technicalReviewerUserId || null,
+    stage: approval.stageCode,
+  });
+}
+
 function ApprovalDetail({
   approval,
+  decisionBlockedReason,
   onDecision,
 }: {
   approval: ApprovalRecord;
+  decisionBlockedReason: string | null;
   onDecision: (approval: ApprovalRecord, decision: "approved" | "rejected") => void;
 }) {
   return (
@@ -816,7 +850,8 @@ function ApprovalDetail({
       <div className="approval-detail-heading"><div><span className="record-code">{approval.quoteNo || approval.quoteId}</span><h2>{approval.company}</h2><p>{approval.kind} · 由 {approval.submittedBy} 提交</p></div><StatusPill>{approval.priority === "高" ? "高" : "待处理"}</StatusPill></div>
       <div className="approval-amount"><div><span>本次审批金额</span><strong>{approval.amount}</strong></div><dl><div><dt>规则原价</dt><dd>{approval.amount}</dd></div><div><dt>商务调整</dt><dd>¥0</dd></div><div><dt>规则版本</dt><dd>OH-CURRENT-1.0</dd></div></dl></div>
       <div className="approval-checks"><h3>提交检查</h3>{["服务范围已由经办人确认","费用由服务端计价规则生成","金额与价格快照校验一致","审批决定将写入审计日志"].map((item) => <div key={item}><AppIcon name="check" /><span>{item}</span></div>)}</div>
-      <div className="approval-actions"><button className="button button-secondary" onClick={() => onDecision(approval, "rejected")}>退回修改</button><button className="button button-primary" onClick={() => onDecision(approval, "approved")}>通过{approval.kind}</button></div>
+      {decisionBlockedReason && <div className="form-error" role="note">{decisionBlockedReason}</div>}
+      <div className="approval-actions"><button className="button button-secondary" disabled={Boolean(decisionBlockedReason)} onClick={() => onDecision(approval, "rejected")}>退回修改</button><button className="button button-primary" disabled={Boolean(decisionBlockedReason)} onClick={() => onDecision(approval, "approved")}>通过{approval.kind}</button></div>
     </section>
   );
 }
@@ -826,11 +861,13 @@ function ApprovalsView({
   selectedApprovalId,
   onSelectApproval,
   onDecision,
+  user,
 }: {
   snapshot: ConsoleSnapshot;
   selectedApprovalId: string;
   onSelectApproval: (approvalId: string) => void;
   onDecision: (approval: ApprovalRecord, decision: "approved" | "rejected") => void;
+  user: SessionUser;
 }) {
   const [stage, setStage] = useState<"全部" | "技术审核" | "商务审批">("全部");
   const approvals = snapshot.approvals.filter(
@@ -843,7 +880,7 @@ function ApprovalsView({
       {selected ? (
         <div className="approval-layout">
           <section className="panel approval-queue"><div className="list-toolbar"><div className="segmented-control" aria-label="审批类型筛选">{(["全部", "技术审核", "商务审批"] as const).map((item) => <button className={stage === item ? "active" : ""} disabled={item !== "全部" && !snapshot.approvals.some((approval) => approval.kind === item)} key={item} onClick={() => setStage(item)}>{item === "全部" ? "待我处理" : item}</button>)}</div></div><div className="approval-queue-list">{approvals.map((approval) => <button aria-pressed={selected.id === approval.id} className={selected.id === approval.id ? "active" : ""} key={approval.id} onClick={() => onSelectApproval(approval.id)}><span><b>{approval.company}</b><small>{approval.kind} · {approval.amount}</small></span><span><b>{approval.priority}</b><small>{approval.submittedAt}</small></span></button>)}</div></section>
-          <ApprovalDetail approval={selected} onDecision={onDecision} />
+          <ApprovalDetail approval={selected} decisionBlockedReason={approvalDecisionBlockReason(user, selected)} onDecision={onDecision} />
         </div>
       ) : <section className="panel"><EmptyState title="暂无待审批事项" description="技术或商务审批提交后会显示在这里。" /></section>}
     </>
@@ -1387,8 +1424,8 @@ export default function Home() {
   }
 
   function openNewQuote() {
-    if (!sessionUser || !["sales", "admin"].includes(sessionUser.role)) {
-      showNotice("只有业务员或系统管理员可以创建报价");
+    if (!sessionUser || sessionUser.role !== "sales") {
+      showNotice("只有业务员可以创建报价；管理员仅负责账号与系统管理");
       return;
     }
     setNewQuoteOpen(true);
@@ -1507,11 +1544,11 @@ export default function Home() {
 
           <main className="console-content">
             {workspaceMode === "business" && businessView === "overview" && <OverviewView onNavigate={openBusinessView} onNewQuote={openNewQuote} snapshot={snapshot} user={sessionUser} />}
-            {workspaceMode === "business" && businessView === "projects" && <ProjectsView onNewQuote={openNewQuote} onOpen={(projectId) => { setSelectedQuoteId(projectId); setBusinessView("quotes"); }} snapshot={snapshot} />}
-            {workspaceMode === "business" && businessView === "quotes" && <QuotesView canOperate={["sales", "admin"].includes(sessionUser.role)} onAdvance={(quote) => void handleAdvanceQuote(quote)} onExport={(quote, official) => void handleExport(quote, official)} onNewQuote={openNewQuote} onQueryChange={setQuery} onSelectQuote={setSelectedQuoteId} query={query} selectedQuoteId={selectedQuoteId} snapshot={snapshot} />}
+            {workspaceMode === "business" && businessView === "projects" && <ProjectsView canCreate={sessionUser.role === "sales"} onNewQuote={openNewQuote} onOpen={(projectId) => { setSelectedQuoteId(projectId); setBusinessView("quotes"); }} snapshot={snapshot} />}
+            {workspaceMode === "business" && businessView === "quotes" && <QuotesView canOperate={sessionUser.role === "sales"} onAdvance={(quote) => void handleAdvanceQuote(quote)} onExport={(quote, official) => void handleExport(quote, official)} onNewQuote={openNewQuote} onQueryChange={setQuery} onSelectQuote={setSelectedQuoteId} query={query} selectedQuoteId={selectedQuoteId} snapshot={snapshot} />}
             {workspaceMode === "business" && businessView === "knowledge" && <KnowledgeView onAdd={() => sessionUser.role === "admin" || sessionUser.role === "technical_reviewer" ? setKnowledgeOpen(true) : showNotice("只有技术审核人或管理员可以发布知识")} snapshot={snapshot} />}
             {workspaceMode === "business" && businessView === "templates" && <TemplatesView onAdd={() => sessionUser.role === "admin" ? setTemplateOpen(true) : showNotice("只有管理员可以上传模板")} snapshot={snapshot} />}
-            {workspaceMode === "business" && businessView === "approvals" && <ApprovalsView onDecision={(approval, decision) => void handleDecision(approval, decision)} onSelectApproval={setSelectedApprovalId} selectedApprovalId={selectedApprovalId} snapshot={snapshot} />}
+            {workspaceMode === "business" && businessView === "approvals" && <ApprovalsView onDecision={(approval, decision) => void handleDecision(approval, decision)} onSelectApproval={setSelectedApprovalId} selectedApprovalId={selectedApprovalId} snapshot={snapshot} user={sessionUser} />}
             {workspaceMode === "admin" && adminView === "users" && <UsersAdminView onAdd={() => setUserOpen(true)} onToggle={(user) => void handleToggleUser(user)} snapshot={snapshot} />}
             {workspaceMode === "admin" && adminView === "rules" && <RulesAdminView snapshot={snapshot} />}
             {workspaceMode === "admin" && adminView === "settings" && <SettingsAdminView aiStatus={aiStatus} settings={settings} />}

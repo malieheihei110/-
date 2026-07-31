@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test tests/occupational-health-pricing.test.mjs tests/backend.test.mjs tests/document-extraction.test.mjs tests/ai-quote-draft.test.mjs",
+    "test": "node --test tests/occupational-health-pricing.test.mjs tests/backend.test.mjs tests/document-extraction.test.mjs tests/ai-quote-draft.test.mjs tests/quote-document-completeness.test.mjs tests/approval-separation.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern dist-cvm --ignore-pattern build --ignore-pattern .next --ignore-pattern .npm-cache --ignore-pattern server.cjs",
     "typecheck": "tsc --noEmit",
     "legacy:build-static": "vite build --config vite.config.static.ts",

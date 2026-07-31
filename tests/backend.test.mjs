@@ -83,19 +83,30 @@ test("SQLite migration creates constrained core tables", () => {
   database.close();
 });
 
-test("occupational-health quote creation cannot accept client-defined price", () => {
+test("occupational-health quote pricing accepts only an audited target total", () => {
   const route = source("app/api/quotes/route.ts");
   const versionRoute = source("app/api/quotes/[id]/versions/route.ts");
+  const quoteHelpers = source("lib/server/quotes.ts");
   assert.match(route, /calculateOccupationalHealthQuote/);
   assert.match(route, /serviceType\s*!==\s*"职业卫生现状评价"/);
   assert.doesNotMatch(route, /parseLineItems\(body\.lineItems\)/);
   assert.match(route, /readActiveQuoteTemplate/);
+  assert.match(route, /targetTotalAmountFen/);
+  assert.match(route, /pricingAdjustmentReason/);
+  assert.match(route, /ruleBaseTotalAmountFen/);
   assert.match(versionRoute, /calculateOccupationalHealthQuote/);
   assert.doesNotMatch(versionRoute, /parseLineItems\(body\.lineItems\)/);
   assert.match(versionRoute, /Object\.hasOwn\(body,\s*"lineItems"\)/);
+  assert.match(versionRoute, /previousFacts\.targetTotalAmountFen/);
+  assert.match(versionRoute, /previousFacts\.pricingAdjustmentReason/);
+  assert.match(versionRoute, /ruleBaseTotalAmountFen/);
+  assert.match(quoteHelpers, /ruleBaseTotalAmountFen/);
+  assert.match(quoteHelpers, /pricingAdjustmentReason/);
 });
 
 test("scope and approval gates are enforced server-side", () => {
+  const createRoute = source("app/api/quotes/route.ts");
+  const versionRoute = source("app/api/quotes/[id]/versions/route.ts");
   const quoteRoute = source("app/api/quotes/[id]/route.ts");
   const quoteHelpers = source("lib/server/quotes.ts");
   const roleHelpers = source("lib/server/rbac.ts");
@@ -103,9 +114,28 @@ test("scope and approval gates are enforced server-side", () => {
   const decisionRoute = source("app/api/approvals/[id]/route.ts");
   assert.match(quoteRoute, /SCOPE_NOT_CONFIRMED/);
   assert.match(quoteRoute, /isConfirmedOccupationalHealthScope/);
-  assert.match(quoteHelpers, /OCCUPATIONAL_HEALTH_SCOPE_ITEMS/);
+  assert.match(quoteHelpers, /scope\.confirmedItems/);
+  assert.doesNotMatch(quoteHelpers, /OCCUPATIONAL_HEALTH_SCOPE_ITEMS/);
   assert.match(quoteHelpers, /confirmedBy/);
   assert.match(quoteHelpers, /confirmedAt/);
+  assert.match(quoteHelpers, /assertCompleteOccupationalHealthPlan/);
+  assert.match(createRoute, /assertCompleteOccupationalHealthPlan\(facts\)/);
+  assert.match(
+    createRoute,
+    /requiredString\(\s*body\.projectAddress,\s*"projectAddress"/s,
+  );
+  assert.match(versionRoute, /assertCompleteOccupationalHealthPlan\(facts\)/);
+  assert.match(versionRoute, /\.\.\.previousFacts,\s*\.\.\.factsPatch/s);
+  assert.match(
+    versionRoute,
+    /confirmed:\s*false,\s*confirmedItems:\s*facts\.scopeItems/s,
+  );
+  assert.match(quoteHelpers, /仍有未回答的报价问题/);
+  assert.match(quoteHelpers, /facts\.deliverables/);
+  assert.match(quoteHelpers, /facts\.schedule/);
+  assert.match(quoteHelpers, /facts\.assumptions/);
+  assert.match(quoteHelpers, /facts\.exclusions/);
+  assert.match(quoteHelpers, /确认的服务范围与AI方案不一致/);
   assert.match(approvalRoute, /只有完成范围确认的报价才能提交技术复核/);
   assert.match(approvalRoute, /只有技术复核通过的报价才能提交商务审批/);
   assert.match(decisionRoute, /canReviewStage/);
@@ -144,6 +174,36 @@ test("formal issue creates a real immutable DOCX artifact before download", () =
   assert.match(documentGenerator, /Docxtemplater/);
 });
 
+test("quote preview is rendered inline while formal DOCX keeps safe download headers", () => {
+  const exportRoute = source("app/api/quotes/[id]/export/route.ts");
+  const page = source("app/page.tsx");
+  const nginx = source("deploy/tencent/nginx-beta.conf");
+
+  assert.match(
+    exportRoute,
+    /"Content-Disposition":\s*"inline"/,
+    "preview HTML must be displayed instead of downloaded as active content",
+  );
+  assert.match(exportRoute, /"Content-Security-Policy":\s*PREVIEW_CSP/);
+  assert.match(exportRoute, /"Referrer-Policy":\s*"no-referrer"/);
+  assert.match(
+    exportRoute,
+    /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/,
+  );
+  assert.match(
+    exportRoute,
+    /attachment; filename="quote\.docx"; filename\*=UTF-8''\$\{encodedName\}/,
+  );
+  assert.match(exportRoute, /"X-Content-Type-Options":\s*"nosniff"/);
+  assert.match(page, /在线预览/);
+  assert.doesNotMatch(page, /下载预览版/);
+  assert.match(nginx, /return 301 https:\/\/\$host\$request_uri/);
+  assert.match(
+    nginx,
+    /add_header Strict-Transport-Security "max-age=31536000" always;/,
+  );
+});
+
 test("login abuse is persistently rate-limited and audited without raw identity", () => {
   const route = source("app/api/auth/login/route.ts");
   const limiter = source("lib/server/login-rate-limit.ts");
@@ -178,4 +238,12 @@ test("upload quotas count deleted rows and referenced files cannot be deleted", 
   assert.match(deleteRoute, /json_each\(v\.facts_json/);
   assert.match(deleteRoute, /rmSync\(target/);
   assert.match(nginx, /limit_req zone=zhongjing_upload/);
+});
+
+test("Tencent systemd service uses the validated Node 22 binary", () => {
+  const service = source("deploy/tencent/zhongjing-quote.service");
+  const deploy = source("deploy/tencent/deploy.sh");
+  assert.match(service, /ExecStart=\/usr\/local\/bin\/node22 server\.js/);
+  assert.match(deploy, /\[\[ -x \/usr\/local\/bin\/node22 \]\]/);
+  assert.match(deploy, /service_node_major < 22/);
 });

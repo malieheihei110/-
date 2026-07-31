@@ -20,6 +20,10 @@ import {
 } from "docx";
 import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
+import {
+  findDocxCompletenessIssues,
+  findTemplateDataIssues,
+} from "../quote/document-completeness";
 import { getSqlite } from "./database";
 import { parseStoredJson } from "./quotes";
 import { resolveStoredObject } from "./storage";
@@ -38,6 +42,7 @@ export type QuoteDocumentInput = {
   projectAddress: string | null;
   serviceType: string;
   factsJson: string;
+  scopeJson: string;
   pricingRuleVersion: string;
   documentTemplateVersion: string;
   documentTemplateName: string | null;
@@ -98,16 +103,142 @@ function workdays(factsJson: string): number {
   return 35;
 }
 
+function objectValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function textValue(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function numberValue(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? String(value)
+    : "";
+}
+
+function projectProfile(facts: Record<string, unknown>): string {
+  const explicit = textValue(facts.projectProfile);
+  if (explicit) return explicit;
+  const summary = textValue(facts.workplaceSummary);
+  const employeeCount = numberValue(facts.employeeCount);
+  const hazards = Array.isArray(facts.hazardFactors)
+    ? facts.hazardFactors.map(textValue).filter(Boolean)
+    : [];
+  return [
+    summary,
+    employeeCount ? `涉及员工约${employeeCount}人` : "",
+    hazards.length ? `主要危害因素：${hazards.join("、")}` : "",
+  ]
+    .filter(Boolean)
+    .join("；");
+}
+
+function structuredItems(
+  value: unknown,
+  fields: readonly string[],
+): Record<string, string | number>[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item, index) => {
+    const source =
+      typeof item === "string" ? { [fields[0]]: item } : objectValue(item);
+    return Object.fromEntries([
+      ["no", index + 1],
+      ...fields.map((field) => [
+        field,
+        textValue(source[field]) || numberValue(source[field]),
+      ]),
+    ]);
+  });
+}
+
+function assertQuoteBusinessDataComplete(data: {
+  projectAddress: string;
+  requirements: string;
+  scopeItems: unknown[];
+  deliverables: unknown[];
+  schedule: unknown[];
+}): void {
+  const missing = [
+    !data.projectAddress && "项目地址",
+    !data.requirements && "客户核心要求",
+    data.scopeItems.length < 1 && "服务范围",
+    data.deliverables.length < 1 && "交付成果",
+    data.schedule.length < 1 && "实施进度",
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    throw new QuoteTemplateError(
+      `正式文件数据不完整：${missing.join("、")}尚未确认`,
+    );
+  }
+}
+
 function templateData(input: QuoteDocumentInput) {
   const payments = paymentAmounts(input.totalAmountFen);
-  return {
+  const facts = objectValue(parseStoredJson(input.factsJson));
+  const scope = objectValue(parseStoredJson(input.scopeJson));
+  const hazardFactors = Array.isArray(facts.hazardFactors)
+    ? facts.hazardFactors.map(textValue).filter(Boolean)
+    : [];
+  const scopeItems = Array.isArray(scope.confirmedItems)
+    ? scope.confirmedItems.map((item, index) => ({
+        no: index + 1,
+        name: textValue(item),
+      }))
+    : [];
+  const data = {
     companyName:
       process.env.COMPANY_NAME?.trim() || "广东中京检测认证有限公司",
     quoteNo: input.quoteNo,
     quoteDate: formatDate(),
     customerName: input.customerName,
-    projectAddress: input.projectAddress || "待甲方确认",
+    projectAddress: input.projectAddress || "",
     serviceType: input.serviceType,
+    requirements: textValue(facts.requirements),
+    projectProfile: projectProfile(facts),
+    workplaceSummary: textValue(facts.workplaceSummary),
+    employeeCount: numberValue(facts.employeeCount),
+    hazardFactors: hazardFactors.join("、"),
+    scopeItems,
+    deliverables: structuredItems(facts.deliverables, [
+      "name",
+      "description",
+      "quantity",
+      "acceptanceCriteria",
+    ]),
+    schedule: structuredItems(facts.schedule, [
+      "stage",
+      "duration",
+      "milestone",
+      "responsible",
+    ]),
+    assumptions: structuredItems(facts.assumptions, ["name"]),
+    exclusions: structuredItems(facts.exclusions, ["name"]),
+    paymentTerms: [
+      {
+        no: 1,
+        name: "启动款",
+        percent: "30%",
+        amount: formatYuan(payments.start),
+        trigger: "合同生效并收到付款通知后",
+      },
+      {
+        no: 2,
+        name: "中期款",
+        percent: "40%",
+        amount: formatYuan(payments.middle),
+        trigger: "完成现场工作并提交阶段成果后",
+      },
+      {
+        no: 3,
+        name: "尾款",
+        percent: "30%",
+        amount: formatYuan(payments.final),
+        trigger: "正式成果交付并验收后",
+      },
+    ],
     totalAmount: formatYuan(input.totalAmountFen),
     taxRate: "6%",
     workdays: String(workdays(input.factsJson)),
@@ -123,6 +254,18 @@ function templateData(input: QuoteDocumentInput) {
       amount: formatYuan(item.amountFen),
     })),
   };
+  assertQuoteBusinessDataComplete(data);
+  return data;
+}
+
+function assertFormalDocumentComplete(bytes: Buffer): Buffer {
+  const issues = findDocxCompletenessIssues(bytes);
+  if (issues.length > 0) {
+    throw new QuoteTemplateError(
+      `正式文件完整性检查未通过：${issues.slice(0, 20).join("；")}`,
+    );
+  }
+  return bytes;
 }
 
 function cell(
@@ -312,7 +455,7 @@ async function buildDefaultDocument(
               new TableRow({
                 children: [
                   cell("项目地址", { bold: true }),
-                  cell(input.projectAddress || "待甲方确认"),
+                  cell(input.projectAddress || ""),
                 ],
               }),
               new TableRow({
@@ -326,11 +469,55 @@ async function buildDefaultDocument(
             text: "一、项目理解",
           }),
           new Paragraph(
-            `受 ${input.customerName} 委托，我方拟提供${input.serviceType}技术服务。工作范围以双方确认的厂区、生产线、区域、岗位、班次、危害因素及检测矩阵为准。`,
+            `受 ${input.customerName} 委托，我方拟提供${input.serviceType}技术服务。${data.projectProfile || ""}`,
+          ),
+          new Paragraph(`客户核心要求：${data.requirements}`),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_1,
+            text: "二、本项目确认范围",
+          }),
+          ...data.scopeItems.map(
+            (item) => new Paragraph(`${item.no}. ${item.name}`),
           ),
           new Paragraph({
             heading: HeadingLevel.HEADING_1,
-            text: "二、服务内容与报价",
+            text: "三、交付成果与验收",
+          }),
+          ...data.deliverables.map(
+            (item) =>
+              new Paragraph(
+                `${item.no}. ${item.name}：${item.description}；数量：${item.quantity}；验收：${item.acceptanceCriteria}`,
+              ),
+          ),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_1,
+            text: "四、实施进度",
+          }),
+          ...data.schedule.map(
+            (item) =>
+              new Paragraph(
+                `${item.no}. ${item.stage}｜${item.duration}｜${item.milestone}｜责任方：${item.responsible}`,
+              ),
+          ),
+          ...(data.assumptions.length || data.exclusions.length
+            ? [
+                new Paragraph({
+                  heading: HeadingLevel.HEADING_1,
+                  text: "五、报价前提与不包含事项",
+                }),
+                ...data.assumptions.map(
+                  (item) =>
+                    new Paragraph(`报价前提 ${item.no}：${item.name}`),
+                ),
+                ...data.exclusions.map(
+                  (item) =>
+                    new Paragraph(`不包含事项 ${item.no}：${item.name}`),
+                ),
+              ]
+            : []),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_1,
+            text: "六、服务内容与报价",
           }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
@@ -359,7 +546,7 @@ async function buildDefaultDocument(
           }),
           new Paragraph({
             heading: HeadingLevel.HEADING_1,
-            text: "三、商务与交付条件",
+            text: "七、商务与交付条件",
           }),
           new Paragraph(`1. 启动款30%：${formatYuan(payments.start)}`),
           new Paragraph(`2. 中期款40%：${formatYuan(payments.middle)}`),
@@ -372,7 +559,7 @@ async function buildDefaultDocument(
             ? [
                 new Paragraph({
                   heading: HeadingLevel.HEADING_1,
-                  text: "四、企业模板补充条款",
+                  text: "八、企业模板补充条款",
                 }),
                 ...customTerms.map((line) => new Paragraph(line)),
               ]
@@ -404,7 +591,7 @@ async function buildDefaultDocument(
       },
     ],
   });
-  return Packer.toBuffer(document);
+  return assertFormalDocumentComplete(await Packer.toBuffer(document));
 }
 
 async function renderUploadedTemplate(
@@ -430,14 +617,24 @@ async function renderUploadedTemplate(
     const template = new Docxtemplater(zip, {
       paragraphLoop: true,
       linebreaks: true,
-      nullGetter: () => "",
+      nullGetter: (part) => `【缺少字段：${part.value || "未知变量"}】`,
     });
     assertRequiredTemplateTags(template);
-    template.render(templateData(input));
-    return template.getZip().generate({
+    const data = templateData(input);
+    const tagInventory = (
+      template as typeof template & { getTags: () => unknown }
+    ).getTags();
+    const dataIssues = findTemplateDataIssues(tagInventory, data);
+    if (dataIssues.length > 0) {
+      throw new QuoteTemplateError(
+        `正式文件数据不完整：${dataIssues.slice(0, 20).join("；")}`,
+      );
+    }
+    template.render(data);
+    return assertFormalDocumentComplete(template.getZip().generate({
       type: "nodebuffer",
       compression: "DEFLATE",
-    });
+    }));
   } catch (error) {
     if (error instanceof QuoteTemplateError) throw error;
     throw new QuoteTemplateError(

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { canUserReviewApprovalStage } from "@/lib/quote/approval-separation";
 import { forbidden } from "./errors";
 
 export const USER_ROLES = [
@@ -38,17 +39,12 @@ export function canEditQuote(
   user: AuthenticatedUser,
   ownerUserId: string,
 ): boolean {
-  return (
-    user.role === "admin" ||
-    (user.role === "sales" && ownerUserId === user.id)
-  );
+  return user.role === "sales" && ownerUserId === user.id;
 }
 
 export function canReviewStage(
   user: AuthenticatedUser,
   stage: "technical" | "commercial",
 ): boolean {
-  if (user.role === "admin") return true;
-  if (stage === "technical") return user.role === "technical_reviewer";
-  return user.role === "commercial_approver";
+  return canUserReviewApprovalStage(user.role, stage);
 }

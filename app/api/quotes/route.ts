@@ -15,6 +15,7 @@ import {
 import { badRequest } from "@/lib/server/errors";
 
 import {
+  assertCompleteOccupationalHealthPlan,
   generateQuoteNumber,
   occupationalHealthScopeJson,
   parseLineItems,
@@ -29,6 +30,7 @@ import {
   jsonValue,
   optionalString,
   pagination,
+  requiredInteger,
   requiredString,
 } from "@/lib/server/validation";
 
@@ -106,7 +108,7 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const actor = await requireUser();
-    requireRole(actor, "sales", "admin");
+    requireRole(actor, "sales");
     const body = await readJsonObject(request);
     const customerName = requiredString(body.customerName, "customerName", {
       max: 200,
@@ -114,10 +116,10 @@ export async function POST(request: Request) {
     const serviceType = requiredString(body.serviceType, "serviceType", {
       max: 160,
     });
-    const projectAddress = optionalString(
+    const projectAddress = requiredString(
       body.projectAddress,
       "projectAddress",
-      500,
+      { max: 500 },
     );
     if (serviceType !== "职业卫生现状评价") {
       badRequest("当前版本只允许创建职业卫生现状评价报价");
@@ -139,6 +141,33 @@ export async function POST(request: Request) {
       badRequest("expertReviewMode无效");
     }
     const expertReviewMode = rawExpertReviewMode as ExpertReviewMode;
+    const rawTargetTotalAmountFen = facts.targetTotalAmountFen;
+    const targetTotalAmountFen =
+      rawTargetTotalAmountFen === undefined ||
+      rawTargetTotalAmountFen === null
+        ? undefined
+        : requiredInteger(
+            rawTargetTotalAmountFen,
+            "facts.targetTotalAmountFen",
+            { min: 1, max: 10_000_000_000 },
+          );
+    const rawPricingAdjustmentReason = facts.pricingAdjustmentReason;
+    if (
+      targetTotalAmountFen === undefined &&
+      rawPricingAdjustmentReason !== undefined &&
+      rawPricingAdjustmentReason !== null &&
+      rawPricingAdjustmentReason !== ""
+    ) {
+      badRequest("pricingAdjustmentReason必须与目标总价同时提供");
+    }
+    const pricingAdjustmentReason =
+      targetTotalAmountFen === undefined
+        ? undefined
+        : requiredString(
+            rawPricingAdjustmentReason,
+            "facts.pricingAdjustmentReason",
+            { max: 500 },
+          );
     const sourceUploadIdsValue = facts.sourceUploadIds ?? [];
     if (
       !Array.isArray(sourceUploadIdsValue) ||
@@ -164,13 +193,28 @@ export async function POST(request: Request) {
     }
     const calculatedQuote = calculateOccupationalHealthQuote({
       expertReviewMode,
+      targetTotalAmountFen,
+      pricingAdjustmentReason,
     });
+    assertCompleteOccupationalHealthPlan(facts);
     const now = Date.now();
     const factsJson = jsonValue(
-      { ...facts, expertReviewMode, sourceUploadIds },
+      {
+        ...facts,
+        expertReviewMode,
+        sourceUploadIds,
+        targetTotalAmountFen: calculatedQuote.targetTotalAmountFen,
+        pricingAdjustmentReason:
+          calculatedQuote.pricingAdjustment?.reason ?? null,
+      },
       "facts",
     );
-    const scopeJson = occupationalHealthScopeJson(body.scope, actor.id, now);
+    const scopeJson = occupationalHealthScopeJson(
+      body.scope,
+      actor.id,
+      now,
+      facts.scopeItems,
+    );
     const pricingRuleVersion = calculatedQuote.pricingRuleVersion;
     const template = readActiveQuoteTemplate();
     const documentTemplateVersion = template.identifier;
@@ -186,7 +230,14 @@ export async function POST(request: Request) {
       })),
     );
     const totalFen = totalAmountFen(lineItems);
-    const snapshotJson = pricingSnapshotJson(lineItems, totalFen);
+    const snapshotJson = pricingSnapshotJson(lineItems, totalFen, {
+      ruleBaseTotalAmountFen: calculatedQuote.ruleBaseTotalAmountFen,
+      targetTotalAmountFen: calculatedQuote.targetTotalAmountFen,
+      pricingAdjustmentAmountFen:
+        calculatedQuote.pricingAdjustment?.amountFen ?? null,
+      pricingAdjustmentReason:
+        calculatedQuote.pricingAdjustment?.reason ?? null,
+    });
 
     const quoteId = crypto.randomUUID();
     const versionId = crypto.randomUUID();
@@ -274,6 +325,12 @@ export async function POST(request: Request) {
             status: "draft",
             version: 1,
             totalAmountFen: totalFen,
+            ruleBaseTotalAmountFen: calculatedQuote.ruleBaseTotalAmountFen,
+            targetTotalAmountFen: calculatedQuote.targetTotalAmountFen,
+            pricingAdjustmentAmountFen:
+              calculatedQuote.pricingAdjustment?.amountFen ?? null,
+            pricingAdjustmentReason:
+              calculatedQuote.pricingAdjustment?.reason ?? null,
           },
           requestId: operationRequestId,
         },
@@ -289,6 +346,8 @@ export async function POST(request: Request) {
         currentVersion: 1,
         revision: 1,
         totalAmountFen: totalFen,
+        ruleBaseTotalAmountFen: calculatedQuote.ruleBaseTotalAmountFen,
+        targetTotalAmountFen: calculatedQuote.targetTotalAmountFen,
         currency: "CNY",
       },
       { status: 201 },

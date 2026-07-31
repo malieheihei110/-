@@ -50,14 +50,12 @@ export type CalculatedLineItem = {
   sortOrder: number;
 };
 
-export const OCCUPATIONAL_HEALTH_SCOPE_ITEMS = [
-  "评价地址与范围",
-  "生产线、区域、岗位与班次",
-  "危害因素、点位、样品量与检测矩阵",
-  "专家评审触发方式",
-  "正式成果份数",
-  "付款节点与发票信息",
-] as const;
+export type PricingAuditSnapshot = {
+  ruleBaseTotalAmountFen: number;
+  targetTotalAmountFen: number | null;
+  pricingAdjustmentAmountFen: number | null;
+  pricingAdjustmentReason: string | null;
+};
 
 export type QuoteTemplateSnapshot = {
   id: string | null;
@@ -113,20 +111,146 @@ export function readActiveQuoteTemplate(): QuoteTemplateSnapshot {
   };
 }
 
+function completePlanString(
+  value: unknown,
+  field: string,
+  max: number,
+): string {
+  const result = requiredString(value, field, { max });
+  if (
+    /(?:待(?:甲方|乙方|双方)?确认|待补充|待填写|待完善|\bTBD\b|X{3,}|_{3,})$/i.test(
+      result,
+    )
+  ) {
+    badRequest(`${field}仍含未解决的占位内容`);
+  }
+  return result;
+}
+
+function completeStringArray(
+  value: unknown,
+  field: string,
+  options: { maxItems: number; maxLength: number; required: boolean },
+): string[] {
+  if (
+    !Array.isArray(value) ||
+    (options.required && value.length < 1) ||
+    value.length > options.maxItems
+  ) {
+    const minimum = options.required ? "1" : "0";
+    badRequest(`${field}必须包含${minimum}到${options.maxItems}项`);
+  }
+  return value.map((item, index) =>
+    completePlanString(item, `${field}[${index}]`, options.maxLength),
+  );
+}
+
+function completeStructuredItems(
+  value: unknown,
+  field: string,
+  fields: readonly string[],
+): void {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) {
+    badRequest(`${field}必须包含1到20项`);
+  }
+  value.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      badRequest(`${field}[${index}]必须是对象`);
+    }
+    const item = raw as Record<string, unknown>;
+    fields.forEach((itemField) => {
+      completePlanString(
+        item[itemField],
+        `${field}[${index}].${itemField}`,
+        500,
+      );
+    });
+  });
+}
+
+export function assertCompleteOccupationalHealthPlan(
+  facts: Record<string, unknown>,
+): void {
+  completePlanString(facts.requirements, "facts.requirements", 5_000);
+  const missingQuestions = completeStringArray(
+    facts.missingQuestions,
+    "facts.missingQuestions",
+    { maxItems: 20, maxLength: 500, required: false },
+  );
+  if (missingQuestions.length > 0) {
+    badRequest("仍有未回答的报价问题，请先完成AI沟通");
+  }
+  completeStringArray(facts.scopeItems, "facts.scopeItems", {
+    maxItems: 20,
+    maxLength: 300,
+    required: true,
+  });
+  completeStructuredItems(facts.deliverables, "facts.deliverables", [
+    "name",
+    "description",
+    "quantity",
+    "acceptanceCriteria",
+  ]);
+  completeStructuredItems(facts.schedule, "facts.schedule", [
+    "stage",
+    "duration",
+    "milestone",
+    "responsible",
+  ]);
+  completeStringArray(facts.assumptions, "facts.assumptions", {
+    maxItems: 20,
+    maxLength: 500,
+    required: true,
+  });
+  completeStringArray(facts.exclusions, "facts.exclusions", {
+    maxItems: 20,
+    maxLength: 500,
+    required: true,
+  });
+}
+
 export function occupationalHealthScopeJson(
   value: unknown,
   actorUserId: string,
   now = Date.now(),
+  expectedItems?: unknown,
 ): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     badRequest("scope必须是对象");
   }
-  const confirmed = (value as Record<string, unknown>).confirmed === true;
+  const scope = value as Record<string, unknown>;
+  const confirmed = scope.confirmed === true;
+  const confirmedItems = completeStringArray(
+    scope.confirmedItems,
+    "scope.confirmedItems",
+    {
+      maxItems: 20,
+      maxLength: 300,
+      required: true,
+    },
+  );
+  if (expectedItems !== undefined) {
+    const planItems = completeStringArray(
+      expectedItems,
+      "facts.scopeItems",
+      {
+        maxItems: 20,
+        maxLength: 300,
+        required: true,
+      },
+    );
+    if (
+      confirmedItems.length !== planItems.length ||
+      confirmedItems.some((item, index) => item !== planItems[index])
+    ) {
+      badRequest("确认的服务范围与AI方案不一致，请重新确认");
+    }
+  }
   return JSON.stringify({
     confirmed,
     confirmedAt: confirmed ? new Date(now).toISOString() : null,
     confirmedBy: confirmed ? actorUserId : null,
-    confirmedItems: confirmed ? [...OCCUPATIONAL_HEALTH_SCOPE_ITEMS] : [],
+    confirmedItems,
   });
 }
 
@@ -141,9 +265,13 @@ export function isConfirmedOccupationalHealthScope(value: unknown): boolean {
     typeof scope.confirmedBy === "string" &&
     Boolean(scope.confirmedBy) &&
     typeof scope.confirmedAt === "string" &&
-    confirmedItems.length === OCCUPATIONAL_HEALTH_SCOPE_ITEMS.length &&
-    OCCUPATIONAL_HEALTH_SCOPE_ITEMS.every(
-      (item, index) => confirmedItems[index] === item,
+    confirmedItems.length >= 1 &&
+    confirmedItems.length <= 20 &&
+    confirmedItems.every(
+      (item) =>
+        typeof item === "string" &&
+        item.trim().length >= 1 &&
+        item.trim().length <= 300,
     )
   );
 }
@@ -244,10 +372,15 @@ export function totalAmountFen(items: CalculatedLineItem[]): number {
 export function pricingSnapshotJson(
   items: CalculatedLineItem[],
   totalFen: number,
+  audit: PricingAuditSnapshot,
 ): string {
   return JSON.stringify({
     currency: "CNY",
     totalAmountFen: totalFen,
+    ruleBaseTotalAmountFen: audit.ruleBaseTotalAmountFen,
+    targetTotalAmountFen: audit.targetTotalAmountFen,
+    pricingAdjustmentAmountFen: audit.pricingAdjustmentAmountFen,
+    pricingAdjustmentReason: audit.pricingAdjustmentReason,
     items: items.map((item) => ({
       itemCode: item.itemCode,
       itemName: item.itemName,

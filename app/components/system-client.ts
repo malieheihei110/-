@@ -29,6 +29,19 @@ export type AiServiceStatus = {
   baseUrlMode: "official" | "custom";
 };
 
+export type AiConversationMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type AiQuoteSource = {
+  id: string;
+  type: "customer_message" | "knowledge" | "upload";
+  title: string;
+  status: "user_provided" | "published_reference" | "uploaded_reference";
+  requiresHumanConfirmation: true;
+};
+
 export type AiQuoteDraftResult = {
   draft: {
     customerName: string;
@@ -40,7 +53,31 @@ export type AiQuoteDraftResult = {
       workplaceSummary: string | null;
       hazardFactors: string[];
       employeeCount: number | null;
+      scopeItems: string[];
+      deliverables: Array<{
+        name: string;
+        description: string;
+        quantity: string;
+        acceptanceCriteria: string;
+      }>;
+      schedule: Array<{
+        stage: string;
+        duration: string;
+        milestone: string;
+        responsible: string;
+      }>;
+      assumptions: string[];
+      exclusions: string[];
       sourceKnowledgeItemIds: string[];
+      sourceUploadIds: string[];
+      customerTargetAmountFen: number | null;
+      customerTargetAmountSourceIds: string[];
+      confirmedFacts: Array<{
+        statement: string;
+        sourceIds: string[];
+      }>;
+      missingQuestions: string[];
+      sources: AiQuoteSource[];
     };
     scope: { confirmed: false };
     changeReason: "AI草拟，待人工确认";
@@ -52,12 +89,32 @@ export type AiQuoteDraftResult = {
     taxInclusive: boolean;
     estimatedWorkdays: number;
     totalAmountFen: number;
+    ruleBaseTotalAmountFen?: number;
+    targetTotalAmountFen?: number | null;
+    pricingAdjustment?: {
+      amountFen: number;
+      reason: string;
+    } | null;
     lineItems: Array<{
       itemName: string;
       amountFen: number;
     }>;
   };
   warnings: string[];
+};
+
+export type CompanyResearchResult = {
+  status: "succeeded" | "unavailable" | "failed";
+  provider: string | null;
+  query: string;
+  sources: Array<{
+    url: string;
+    title: string;
+    snippet: string;
+    status: "unverified";
+  }>;
+  requiresHumanConfirmation: true;
+  message: string;
 };
 
 export class ApiClientError extends Error {
@@ -197,6 +254,9 @@ type ApprovalApiRow = {
   quoteId: string;
   quoteNo: string;
   customerName: string;
+  ownerUserId: string;
+  versionCreatedByUserId: string;
+  technicalReviewerUserId: string | null;
   quoteRevision: number;
   totalAmountFen: number;
 };
@@ -339,6 +399,9 @@ export async function loadConsoleSnapshot(user: SessionUser): Promise<ConsoleSna
       kind: item.stage === "technical" ? "技术审核" : "商务审批",
       amount: formatYuanFen(item.totalAmountFen),
       submittedBy: usersById.get(item.requestedBy) || "报价发起人",
+      ownerUserId: item.ownerUserId,
+      versionCreatedByUserId: item.versionCreatedByUserId,
+      technicalReviewerUserId: item.technicalReviewerUserId || undefined,
       waitingFor: formatTimestamp(item.createdAt),
       priority: item.totalAmountFen >= 100_000_00 ? "高" : "普通",
       submittedAt: formatTimestamp(item.createdAt),
@@ -502,12 +565,37 @@ export async function getAiServiceStatus(): Promise<AiServiceStatus> {
 }
 
 export async function draftOccupationalHealthQuote(
-  requirements: string,
-  knowledgeItemIds: string[] = [],
+  input:
+    | string
+    | {
+        requirements: string;
+        messages?: AiConversationMessage[];
+        knowledgeItemIds?: string[];
+        sourceUploadIds?: string[];
+      },
+  legacyKnowledgeItemIds: string[] = [],
 ): Promise<AiQuoteDraftResult> {
+  const payload =
+    typeof input === "string"
+      ? { requirements: input, knowledgeItemIds: legacyKnowledgeItemIds }
+      : {
+          requirements: input.requirements,
+          messages: input.messages,
+          knowledgeItemIds: input.knowledgeItemIds ?? [],
+          sourceUploadIds: input.sourceUploadIds ?? [],
+        };
   return apiRequest<AiQuoteDraftResult>("/api/ai/quote-draft", {
     method: "POST",
-    json: { requirements, knowledgeItemIds },
+    json: payload,
+  });
+}
+
+export async function researchCompany(
+  companyName: string,
+): Promise<CompanyResearchResult> {
+  return apiRequest<CompanyResearchResult>("/api/ai/company-research", {
+    method: "POST",
+    json: { companyName },
   });
 }
 
@@ -516,10 +604,41 @@ export async function createOccupationalHealthQuote(input: {
   projectAddress: string;
   requirements: string;
   expertReviewMode: "required" | "conditional" | "not_required";
+  targetTotalAmountFen: number;
+  pricingAdjustmentReason: string;
   scopeConfirmed: boolean;
   file?: File | null;
+  sourceUploadId?: string | null;
+  aiFacts?: {
+    workplaceSummary?: string | null;
+    hazardFactors?: string[];
+    employeeCount?: number | null;
+    scopeItems?: string[];
+    deliverables?: Array<{
+      name: string;
+      description: string;
+      quantity: string;
+      acceptanceCriteria: string;
+    }>;
+    schedule?: Array<{
+      stage: string;
+      duration: string;
+      milestone: string;
+      responsible: string;
+    }>;
+    assumptions?: string[];
+    exclusions?: string[];
+    warnings?: string[];
+    conversation?: AiConversationMessage[];
+    companyResearch?: CompanyResearchResult | null;
+    confirmedFacts?: Array<{ statement: string; sourceIds: string[] }>;
+    missingQuestions?: string[];
+    sources?: AiQuoteSource[];
+  };
 }) {
-  const upload = input.file ? await uploadFile(input.file) : null;
+  const upload =
+    input.sourceUploadId || !input.file ? null : await uploadFile(input.file);
+  const sourceUploadId = input.sourceUploadId || upload?.id || null;
   return apiRequest<{ id: string; quoteNo: string }>("/api/quotes", {
     method: "POST",
     json: {
@@ -527,20 +646,17 @@ export async function createOccupationalHealthQuote(input: {
       serviceType: "职业卫生现状评价",
       projectAddress: input.projectAddress,
       facts: {
+        ...input.aiFacts,
         requirements: input.requirements,
         expertReviewMode: input.expertReviewMode,
-        sourceUploadIds: upload ? [upload.id] : [],
+        targetTotalAmountFen: input.targetTotalAmountFen,
+        pricingAdjustmentReason: input.pricingAdjustmentReason,
+        sourceUploadIds: sourceUploadId ? [sourceUploadId] : [],
       },
       scope: {
         confirmed: input.scopeConfirmed,
         confirmedAt: input.scopeConfirmed ? new Date().toISOString() : null,
-        confirmedItems: [
-          "评价范围",
-          "岗位与班次",
-          "检测矩阵",
-          "成果份数",
-          "付款与发票口径",
-        ],
+        confirmedItems: input.aiFacts?.scopeItems ?? [],
       },
       documentTemplateVersion: "OH-PROPOSAL-1.0",
       changeReason: "首次创建职业卫生现状评价报价",

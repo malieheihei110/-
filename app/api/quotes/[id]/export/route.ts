@@ -14,6 +14,11 @@ import { resolveStoredObject } from "@/lib/server/storage";
 
 export const runtime = "nodejs";
 
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PREVIEW_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
+
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -100,7 +105,7 @@ export async function GET(
       }
       const document = database
         .prepare(
-          `SELECT d.id, d.file_name AS fileName, d.mime_type AS mimeType,
+          `SELECT d.id, d.file_name AS fileName,
                   d.object_key AS objectKey, d.sha256, d.size_bytes AS sizeBytes
            FROM generated_documents d
            JOIN quote_versions v ON v.id = d.quote_version_id
@@ -112,7 +117,6 @@ export async function GET(
         | {
             id: string;
             fileName: string;
-            mimeType: string;
             objectKey: string;
             sha256: string;
             sizeBytes: number;
@@ -143,10 +147,12 @@ export async function GET(
         status: 200,
         headers: {
           "Cache-Control": "private, no-store",
-          "Content-Type": document.mimeType,
+          "Content-Type": DOCX_MIME_TYPE,
           "Content-Length": String(bytes.byteLength),
-          "Content-Disposition": `attachment; filename*=UTF-8''${encodedName}`,
+          "Content-Disposition": `attachment; filename="quote.docx"; filename*=UTF-8''${encodedName}`,
           "X-Content-Type-Options": "nosniff",
+          "X-Download-Options": "noopen",
+          "Cross-Origin-Resource-Policy": "same-origin",
           "X-Document-SHA256": document.sha256,
         },
       });
@@ -193,13 +199,16 @@ export async function GET(
       documentTemplateVersion: version.documentTemplateVersion,
       lineItems,
     });
-    const filename = encodeURIComponent(`${quote.quote_no}-预览.html`);
     return new Response(html, {
       status: 200,
       headers: {
         "Cache-Control": "private, no-store",
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,
+        "Content-Disposition": "inline",
+        "Content-Security-Policy": PREVIEW_CSP,
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "Cross-Origin-Resource-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
       },
     });

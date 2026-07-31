@@ -52,6 +52,70 @@ test("keeps manual adjustments auditable", () => {
   );
 });
 
+test("honors an independently confirmed 200,000 yuan target total", () => {
+  const result = calculateOccupationalHealthQuote({
+    expertReviewMode: "conditional",
+    targetTotalAmountFen: 20_000_000,
+    pricingAdjustmentReason: "客户书面确认本项目含税目标价为20万元",
+  });
+
+  assert.equal(result.ruleBaseTotalAmountFen, 9_500_000);
+  assert.equal(result.targetTotalAmountFen, 20_000_000);
+  assert.equal(result.totalAmountFen, 20_000_000);
+  assert.equal(
+    result.lineItems.reduce((sum, item) => sum + item.amountFen, 0),
+    20_000_000,
+  );
+  assert.equal(result.pricingAdjustment?.amountFen, 10_500_000);
+  assert.equal(
+    result.lineItems.at(-1)?.source,
+    "target_total_adjustment",
+  );
+  assert.match(
+    result.lineItems.at(-1)?.settlementNote ?? "",
+    /客户书面确认/,
+  );
+  assert.equal(
+    result.paymentMilestones.reduce((sum, item) => sum + item.amountFen, 0),
+    20_000_000,
+  );
+});
+
+test("keeps a below-baseline target exact without negative persisted line items", () => {
+  const result = calculateOccupationalHealthQuote({
+    expertReviewMode: "conditional",
+    targetTotalAmountFen: 8_000_000,
+    pricingAdjustmentReason: "商务审批确认优惠后含税总价",
+  });
+
+  assert.equal(result.ruleBaseTotalAmountFen, 9_500_000);
+  assert.equal(result.totalAmountFen, 8_000_000);
+  assert.equal(
+    result.lineItems.reduce((sum, item) => sum + item.amountFen, 0),
+    8_000_000,
+  );
+  assert.ok(result.lineItems.every((item) => item.amountFen >= 0));
+  assert.equal(result.pricingAdjustment?.amountFen, -1_500_000);
+});
+
+test("requires an auditable reason for an independently requested target", () => {
+  assert.throws(
+    () =>
+      calculateOccupationalHealthQuote({
+        targetTotalAmountFen: 20_000_000,
+      }),
+    /pricingAdjustmentReason/,
+  );
+  assert.throws(
+    () =>
+      calculateOccupationalHealthQuote({
+        targetTotalAmountFen: 0,
+        pricingAdjustmentReason: "无效目标",
+      }),
+    /targetTotalAmountFen/,
+  );
+});
+
 test("rejects negative, unaudited or unsafe adjustments", () => {
   assert.throws(
     () =>

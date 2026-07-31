@@ -59,6 +59,9 @@ export interface ApprovalRecord {
   kind: ApprovalKind;
   amount: string;
   submittedBy: string;
+  ownerUserId?: string;
+  versionCreatedByUserId?: string;
+  technicalReviewerUserId?: string;
   waitingFor: string;
   priority: ApprovalPriority;
   submittedAt: string;

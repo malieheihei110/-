@@ -16,12 +16,14 @@ export type ManualAdjustment = {
 };
 
 export type CalculatedLineItem = PricingCatalogItem & {
-  source: "catalog" | "manual_adjustment";
+  source: "catalog" | "manual_adjustment" | "target_total_adjustment";
 };
 
 export type OccupationalHealthQuoteInput = {
   expertReviewMode?: ExpertReviewMode;
   manualAdjustments?: ManualAdjustment[];
+  targetTotalAmountFen?: number;
+  pricingAdjustmentReason?: string;
 };
 
 export type OccupationalHealthQuoteResult = {
@@ -32,6 +34,12 @@ export type OccupationalHealthQuoteResult = {
   taxInclusive: true;
   estimatedWorkdays: number;
   lineItems: CalculatedLineItem[];
+  ruleBaseTotalAmountFen: number;
+  targetTotalAmountFen: number | null;
+  pricingAdjustment: {
+    amountFen: number;
+    reason: string;
+  } | null;
   totalAmountFen: number;
   paymentMilestones: Array<{
     code: "START" | "MID" | "FINAL";
@@ -103,6 +111,83 @@ function allocateMilestone(totalFen: number, percent: 30 | 40) {
   return Math.floor((totalFen * percent) / 100);
 }
 
+function lineItemTotal(items: readonly CalculatedLineItem[]): number {
+  const total = items.reduce(
+    (sum, item) => sum + BigInt(item.amountFen),
+    BigInt(0),
+  );
+  if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("line item total exceeds the safe integer range");
+  }
+  return Number(total);
+}
+
+function targetAdjustedLineItems(
+  items: readonly CalculatedLineItem[],
+  currentTotalAmountFen: number,
+  targetTotalAmountFen: number,
+  reason: string,
+): CalculatedLineItem[] {
+  const adjustmentAmountFen = targetTotalAmountFen - currentTotalAmountFen;
+  if (adjustmentAmountFen >= 0) {
+    if (adjustmentAmountFen === 0) return [...items];
+    return [
+      ...items,
+      {
+        code: "TARGET_TOTAL_ADJUSTMENT",
+        name: "目标总价调整",
+        amountFen: adjustmentAmountFen,
+        settlementNote: reason,
+        source: "target_total_adjustment",
+      },
+    ];
+  }
+
+  const currentTotal = BigInt(currentTotalAmountFen);
+  const targetTotal = BigInt(targetTotalAmountFen);
+  const allocations = items.map((item, index) => {
+    const numerator = BigInt(item.amountFen) * targetTotal;
+    return {
+      index,
+      amountFen: Number(numerator / currentTotal),
+      remainder: numerator % currentTotal,
+    };
+  });
+  const unallocated =
+    targetTotalAmountFen -
+    allocations.reduce((sum, item) => sum + item.amountFen, 0);
+  const remainderOrder = [...allocations].sort(
+    (left, right) =>
+      (left.remainder === right.remainder
+        ? left.index - right.index
+        : left.remainder > right.remainder
+          ? -1
+          : 1),
+  );
+  for (let index = 0; index < unallocated; index += 1) {
+    remainderOrder[index].amountFen += 1;
+  }
+
+  const byIndex = new Map(
+    allocations.map((item) => [item.index, item.amountFen]),
+  );
+  return [
+    ...items.map((item, index) => ({
+      ...item,
+      amountFen: byIndex.get(index) ?? 0,
+      settlementNote: `${item.settlementNote}；按目标总价比例调整`,
+      source: "target_total_adjustment" as const,
+    })),
+    {
+      code: "TARGET_TOTAL_ADJUSTMENT",
+      name: "目标总价调整说明",
+      amountFen: 0,
+      settlementNote: reason,
+      source: "target_total_adjustment",
+    },
+  ];
+}
+
 export function calculateOccupationalHealthQuote(
   input: OccupationalHealthQuoteInput = {},
 ): OccupationalHealthQuoteResult {
@@ -118,6 +203,7 @@ export function calculateOccupationalHealthQuote(
     assertFen(item.amountFen, item.code);
     return { ...item, source: "catalog" };
   });
+  const ruleBaseTotalAmountFen = lineItemTotal(lineItems);
 
   for (const adjustment of input.manualAdjustments ?? []) {
     assertFen(adjustment.amountFen, adjustment.code);
@@ -136,11 +222,51 @@ export function calculateOccupationalHealthQuote(
     });
   }
 
-  const totalAmountFen = lineItems.reduce(
-    (sum, item) => sum + item.amountFen,
-    0,
-  );
+  const preTargetTotalAmountFen = lineItemTotal(lineItems);
+  let targetTotalAmountFen: number | null = null;
+  let pricingAdjustment: OccupationalHealthQuoteResult["pricingAdjustment"] =
+    null;
+  let finalLineItems = lineItems;
+  if (input.targetTotalAmountFen !== undefined) {
+    if (
+      !Number.isSafeInteger(input.targetTotalAmountFen) ||
+      input.targetTotalAmountFen <= 0
+    ) {
+      throw new Error("targetTotalAmountFen must be a positive safe integer");
+    }
+    if (
+      typeof input.pricingAdjustmentReason !== "string" ||
+      !input.pricingAdjustmentReason.trim() ||
+      input.pricingAdjustmentReason.trim().length > 500
+    ) {
+      throw new Error(
+        "pricingAdjustmentReason is required and must not exceed 500 characters",
+      );
+    }
+    targetTotalAmountFen = input.targetTotalAmountFen;
+    const reason = input.pricingAdjustmentReason.trim();
+    pricingAdjustment = {
+      amountFen: targetTotalAmountFen - preTargetTotalAmountFen,
+      reason,
+    };
+    finalLineItems = targetAdjustedLineItems(
+      lineItems,
+      preTargetTotalAmountFen,
+      targetTotalAmountFen,
+      reason,
+    );
+  } else if (input.pricingAdjustmentReason !== undefined) {
+    throw new Error("pricingAdjustmentReason requires targetTotalAmountFen");
+  }
+
+  const totalAmountFen = lineItemTotal(finalLineItems);
   assertFen(totalAmountFen, "totalAmountFen");
+  if (
+    targetTotalAmountFen !== null &&
+    totalAmountFen !== targetTotalAmountFen
+  ) {
+    throw new Error("target total allocation did not reconcile");
+  }
 
   const startAmountFen = allocateMilestone(totalAmountFen, 30);
   const midAmountFen = allocateMilestone(totalAmountFen, 40);
@@ -153,7 +279,10 @@ export function calculateOccupationalHealthQuote(
     taxRateBps: 600,
     taxInclusive: true,
     estimatedWorkdays: expertReviewMode === "not_required" ? 30 : 35,
-    lineItems,
+    lineItems: finalLineItems,
+    ruleBaseTotalAmountFen,
+    targetTotalAmountFen,
+    pricingAdjustment,
     totalAmountFen,
     paymentMilestones: [
       {

@@ -14,6 +14,7 @@ import {
   type ExpertReviewMode,
 } from "@/lib/quote/occupational-health";
 import {
+  assertCompleteOccupationalHealthPlan,
   assertCanEditQuote,
   occupationalHealthScopeJson,
   parseLineItems,
@@ -27,6 +28,7 @@ import {
   jsonValue,
   optionalString,
   requiredInteger,
+  requiredString,
 } from "@/lib/server/validation";
 
 export const runtime = "nodejs";
@@ -105,10 +107,9 @@ export async function POST(
       parseStoredJson(currentVersion.factsJson),
       "storedFacts",
     );
-    const facts =
-      body.facts === undefined
-        ? previousFacts
-        : asObject(body.facts, "facts");
+    const factsPatch =
+      body.facts === undefined ? {} : asObject(body.facts, "facts");
+    const facts = { ...previousFacts, ...factsPatch };
     const rawExpertReviewMode =
       facts.expertReviewMode ?? previousFacts.expertReviewMode ?? "conditional";
     if (
@@ -118,6 +119,55 @@ export async function POST(
       badRequest("expertReviewMode无效");
     }
     const expertReviewMode = rawExpertReviewMode as ExpertReviewMode;
+    const hasTargetTotalOverride =
+      body.facts !== undefined &&
+      Object.hasOwn(factsPatch, "targetTotalAmountFen");
+    const rawTargetTotalAmountFen = hasTargetTotalOverride
+      ? facts.targetTotalAmountFen
+      : previousFacts.targetTotalAmountFen;
+    const targetTotalAmountFen =
+      rawTargetTotalAmountFen === undefined ||
+      rawTargetTotalAmountFen === null
+        ? undefined
+        : requiredInteger(
+            rawTargetTotalAmountFen,
+            "facts.targetTotalAmountFen",
+            { min: 1, max: 10_000_000_000 },
+          );
+    const hasPricingReasonOverride =
+      body.facts !== undefined &&
+      Object.hasOwn(factsPatch, "pricingAdjustmentReason");
+    const targetWasCleared =
+      hasTargetTotalOverride && targetTotalAmountFen === undefined;
+    const rawPricingAdjustmentReason = hasPricingReasonOverride
+      ? facts.pricingAdjustmentReason
+      : targetWasCleared
+        ? undefined
+        : previousFacts.pricingAdjustmentReason;
+    if (
+      targetTotalAmountFen !== undefined &&
+      hasTargetTotalOverride &&
+      rawTargetTotalAmountFen !== previousFacts.targetTotalAmountFen &&
+      !hasPricingReasonOverride
+    ) {
+      badRequest("调整目标总价时必须提供新的调整理由");
+    }
+    if (
+      targetTotalAmountFen === undefined &&
+      rawPricingAdjustmentReason !== undefined &&
+      rawPricingAdjustmentReason !== null &&
+      rawPricingAdjustmentReason !== ""
+    ) {
+      badRequest("pricingAdjustmentReason必须与目标总价同时提供");
+    }
+    const pricingAdjustmentReason =
+      targetTotalAmountFen === undefined
+        ? undefined
+        : requiredString(
+            rawPricingAdjustmentReason,
+            "facts.pricingAdjustmentReason",
+            { max: 500 },
+          );
     const sourceUploadIdsValue =
       facts.sourceUploadIds ?? previousFacts.sourceUploadIds ?? [];
     if (
@@ -142,7 +192,12 @@ export async function POST(
       }
     }
 
-    const calculated = calculateOccupationalHealthQuote({ expertReviewMode });
+    assertCompleteOccupationalHealthPlan(facts);
+    const calculated = calculateOccupationalHealthQuote({
+      expertReviewMode,
+      targetTotalAmountFen,
+      pricingAdjustmentReason,
+    });
     const lineItems = parseLineItems(
       calculated.lineItems.map((item) => ({
         itemCode: item.code,
@@ -155,15 +210,35 @@ export async function POST(
     const totalFen = totalAmountFen(lineItems);
     const now = Date.now();
     const factsJson = jsonValue(
-      { ...facts, expertReviewMode, sourceUploadIds },
+      {
+        ...facts,
+        expertReviewMode,
+        sourceUploadIds,
+        targetTotalAmountFen: calculated.targetTotalAmountFen,
+        pricingAdjustmentReason:
+          calculated.pricingAdjustment?.reason ?? null,
+      },
       "facts",
     );
+    const scopeInput =
+      body.scope ??
+      {
+        confirmed: false,
+        confirmedItems: facts.scopeItems,
+      };
     const scopeJson = occupationalHealthScopeJson(
-      body.scope ?? { confirmed: false },
+      scopeInput,
       actor.id,
       now,
+      facts.scopeItems,
     );
-    const snapshotJson = pricingSnapshotJson(lineItems, totalFen);
+    const snapshotJson = pricingSnapshotJson(lineItems, totalFen, {
+      ruleBaseTotalAmountFen: calculated.ruleBaseTotalAmountFen,
+      targetTotalAmountFen: calculated.targetTotalAmountFen,
+      pricingAdjustmentAmountFen:
+        calculated.pricingAdjustment?.amountFen ?? null,
+      pricingAdjustmentReason: calculated.pricingAdjustment?.reason ?? null,
+    });
     const template = readActiveQuoteTemplate();
     const changeReason =
       optionalString(body.changeReason, "changeReason", 500) ?? "报价修订";
@@ -245,12 +320,21 @@ export async function POST(
             version: quote.current_version,
             revision: quote.revision,
             status: quote.status,
+            targetTotalAmountFen: previousFacts.targetTotalAmountFen ?? null,
+            pricingAdjustmentReason:
+              previousFacts.pricingAdjustmentReason ?? null,
           },
           after: {
             version: nextVersion,
             revision: expectedRevision + 1,
             status: "draft",
             totalAmountFen: totalFen,
+            ruleBaseTotalAmountFen: calculated.ruleBaseTotalAmountFen,
+            targetTotalAmountFen: calculated.targetTotalAmountFen,
+            pricingAdjustmentAmountFen:
+              calculated.pricingAdjustment?.amountFen ?? null,
+            pricingAdjustmentReason:
+              calculated.pricingAdjustment?.reason ?? null,
             pricingRuleVersion: calculated.pricingRuleVersion,
             documentTemplateVersion: template.identifier,
           },
@@ -268,6 +352,8 @@ export async function POST(
         revision: expectedRevision + 1,
         status: "draft",
         totalAmountFen: totalFen,
+        ruleBaseTotalAmountFen: calculated.ruleBaseTotalAmountFen,
+        targetTotalAmountFen: calculated.targetTotalAmountFen,
         currency: "CNY",
       },
       { status: 201 },

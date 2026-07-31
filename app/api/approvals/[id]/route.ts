@@ -5,6 +5,7 @@ import {
   readJsonObject,
   requestId,
 } from "@/lib/server/api";
+import { approvalSeparationReason } from "@/lib/quote/approval-separation";
 import { requireUser } from "@/lib/server/auth";
 import { writeAudit } from "@/lib/server/audit";
 import { getSqlite } from "@/lib/server/database";
@@ -25,6 +26,9 @@ type ApprovalRow = {
   status: "pending" | "approved" | "rejected" | "cancelled";
   requested_by: string;
   quote_id: string;
+  owner_user_id: string;
+  version_created_by: string;
+  technical_reviewer_user_id: string | null;
   quote_status: string;
   quote_revision: number;
   quote_version: number;
@@ -40,6 +44,17 @@ function readApproval(id: string): ApprovalRow {
         a.status,
         a.requested_by,
         q.id AS quote_id,
+        q.owner_user_id,
+        v.created_by AS version_created_by,
+        (
+          SELECT technical.decided_by
+          FROM approval_requests technical
+          WHERE technical.quote_version_id = a.quote_version_id
+            AND technical.stage = 'technical'
+            AND technical.status = 'approved'
+          ORDER BY technical.decided_at DESC
+          LIMIT 1
+        ) AS technical_reviewer_user_id,
         q.status AS quote_status,
         q.revision AS quote_revision,
         v.version_no AS quote_version
@@ -83,6 +98,16 @@ export async function PATCH(
     const approval = readApproval(id);
     if (!canReviewStage(actor, approval.stage)) {
       conflict("当前角色不能处理该审批阶段", "REVIEW_ROLE_MISMATCH");
+    }
+    const separationReason = approvalSeparationReason({
+      actorUserId: actor.id,
+      ownerUserId: approval.owner_user_id,
+      versionCreatedByUserId: approval.version_created_by,
+      technicalReviewerUserId: approval.technical_reviewer_user_id,
+      stage: approval.stage,
+    });
+    if (separationReason) {
+      conflict(separationReason, "APPROVAL_SEPARATION_REQUIRED");
     }
     if (approval.status !== "pending") {
       conflict("该审批已经处理", "APPROVAL_ALREADY_DECIDED");

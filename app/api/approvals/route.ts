@@ -85,6 +85,17 @@ export async function GET(request: Request) {
           q.id AS quoteId,
           q.quote_no AS quoteNo,
           q.customer_name AS customerName,
+          q.owner_user_id AS ownerUserId,
+          v.created_by AS versionCreatedByUserId,
+          (
+            SELECT technical.decided_by
+            FROM approval_requests technical
+            WHERE technical.quote_version_id = a.quote_version_id
+              AND technical.stage = 'technical'
+              AND technical.status = 'approved'
+            ORDER BY technical.decided_at DESC
+            LIMIT 1
+          ) AS technicalReviewerUserId,
           q.revision AS quoteRevision
         FROM approval_requests a
         JOIN quote_versions v ON v.id = a.quote_version_id
