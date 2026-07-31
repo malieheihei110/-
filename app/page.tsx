@@ -38,6 +38,7 @@ import {
 } from "./components/system-client";
 
 type BusinessView =
+  | "assistant"
   | "overview"
   | "projects"
   | "quotes"
@@ -55,6 +56,7 @@ type NavigationItem<T extends string> = {
 };
 
 const businessNavigation: NavigationItem<BusinessView>[] = [
+  { id: "assistant", label: "AI报价", icon: "activity" },
   { id: "overview", label: "工作总览", icon: "dashboard" },
   { id: "projects", label: "项目", icon: "project" },
   { id: "quotes", label: "报价", icon: "quote" },
@@ -71,6 +73,7 @@ const adminNavigation: NavigationItem<AdminView>[] = [
 ];
 
 const businessTitles: Record<BusinessView, string> = {
+  assistant: "AI报价",
   overview: "工作总览",
   projects: "项目管理",
   quotes: "报价管理",
@@ -1263,7 +1266,7 @@ export default function Home() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [startupError, setStartupError] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("business");
-  const [businessView, setBusinessView] = useState<BusinessView>("overview");
+  const [businessView, setBusinessView] = useState<BusinessView>("assistant");
   const [adminView, setAdminView] = useState<AdminView>("users");
   const [snapshot, setSnapshot] = useState<ConsoleSnapshot>(emptySnapshot);
   const [query, setQuery] = useState("");
@@ -1271,7 +1274,6 @@ export default function Home() {
   const [selectedApprovalId, setSelectedApprovalId] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [newQuoteOpen, setNewQuoteOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
@@ -1290,20 +1292,21 @@ export default function Home() {
   const activeNavigation = useMemo(
     () =>
       workspaceMode === "business"
-        ? businessNavigation.map((item) => ({
-            ...item,
-            count:
-              item.id === "quotes"
-                ? snapshot.quotes.length
-                : item.id === "approvals"
-                  ? snapshot.approvals.length
-                  : undefined,
-          }))
+        ? businessNavigation
+            .filter((item) => item.id !== "assistant" || sessionUser?.role === "sales")
+            .map((item) => ({
+              ...item,
+              count:
+                item.id === "quotes"
+                  ? snapshot.quotes.length
+                  : item.id === "approvals"
+                    ? snapshot.approvals.length
+                    : undefined,
+            }))
         : adminNavigation,
-    [snapshot.approvals.length, snapshot.quotes.length, workspaceMode],
+    [sessionUser?.role, snapshot.approvals.length, snapshot.quotes.length, workspaceMode],
   );
   const anyDialogOpen =
-    newQuoteOpen ||
     knowledgeOpen ||
     templateOpen ||
     userOpen ||
@@ -1334,6 +1337,7 @@ export default function Home() {
           const next = await loadConsoleSnapshot(session.user);
           if (cancelled) return;
           setSessionUser(session.user);
+          setBusinessView(session.user.role === "sales" ? "assistant" : "overview");
           installSnapshot(next);
         }
       } catch (cause) {
@@ -1366,7 +1370,6 @@ export default function Home() {
       if (event.key !== "Escape") return;
       setSidebarOpen(false);
       setProfileOpen(false);
-      setNewQuoteOpen(false);
       setKnowledgeOpen(false);
       setTemplateOpen(false);
       setUserOpen(false);
@@ -1395,12 +1398,14 @@ export default function Home() {
     const user = await login(email, password);
     installSnapshot(await loadConsoleSnapshot(user));
     setSessionUser(user);
+    setBusinessView(user.role === "sales" ? "assistant" : "overview");
   }
 
   async function handleSetup(user: SessionUser) {
     installSnapshot(await loadConsoleSnapshot(user));
     setNeedsSetup(false);
     setSessionUser(user);
+    setBusinessView("overview");
   }
 
   async function handleLogout() {
@@ -1410,6 +1415,7 @@ export default function Home() {
     setSessionUser(null);
     setAiStatus(null);
     setWorkspaceMode("business");
+    setBusinessView("assistant");
     installSnapshot(emptySnapshot);
   }
 
@@ -1428,7 +1434,9 @@ export default function Home() {
       showNotice("只有业务员可以创建报价；管理员仅负责账号与系统管理");
       return;
     }
-    setNewQuoteOpen(true);
+    setWorkspaceMode("business");
+    setBusinessView("assistant");
+    setSidebarOpen(false);
   }
 
   async function handleAdvanceQuote(quote: QuoteRecord) {
@@ -1524,6 +1532,33 @@ export default function Home() {
               return <button aria-current={active ? "page" : undefined} className={active ? "active" : ""} key={item.id} onClick={() => workspaceMode === "business" ? openBusinessView(item.id as BusinessView) : openAdminView(item.id as AdminView)}><AppIcon name={item.icon} /><span>{item.label}</span>{item.count ? <b>{item.count}</b> : null}</button>;
             })}
           </nav>
+          {workspaceMode === "business" && businessView === "assistant" && sessionUser.role === "sales" && (
+            <section className="sidebar-quote-context" aria-label="报价工作上下文">
+              <div className="sidebar-context-heading">
+                <span>最近报价</span>
+                <button onClick={() => setBusinessView("quotes")}>查看全部</button>
+              </div>
+              <div className="sidebar-recent-quotes">
+                {snapshot.quotes.slice(0, 4).map((quote) => (
+                  <button
+                    key={quote.id}
+                    onClick={() => {
+                      setSelectedQuoteId(quote.id);
+                      setBusinessView("quotes");
+                    }}
+                  >
+                    <strong>{quote.company}</strong>
+                    <span>{quote.amount} · {quote.status}</span>
+                  </button>
+                ))}
+                {!snapshot.quotes.length && <p>完成第一次对话后，报价会出现在这里。</p>}
+              </div>
+              <div className="sidebar-context-stats">
+                <button onClick={() => setBusinessView("templates")}><strong>{snapshot.templates.length}</strong><span>可用模板</span></button>
+                <button onClick={() => setBusinessView("approvals")}><strong>{snapshot.approvals.length}</strong><span>待办审批</span></button>
+              </div>
+            </section>
+          )}
           <div className="sidebar-spacer" />
           {sessionUser.role === "admin" && (
             <button className="mode-switch-button" onClick={() => { setWorkspaceMode((current) => current === "business" ? "admin" : "business"); setSidebarOpen(false); }}><span><AppIcon name={workspaceMode === "business" ? "settings" : "arrow-left"} /></span><span><strong>{workspaceMode === "business" ? "进入管理后台" : "返回业务工作台"}</strong><small>{workspaceMode === "business" ? "规则、成员与审计" : "项目、报价与审批"}</small></span><AppIcon name="arrow-right" /></button>
@@ -1543,6 +1578,19 @@ export default function Home() {
           </header>
 
           <main className="console-content">
+            {workspaceMode === "business" && businessView === "assistant" && sessionUser.role === "sales" && (
+              <NewQuoteDialog
+                embedded
+                onClose={() => undefined}
+                onCompleted={async (quoteId) => {
+                  await refreshSnapshot();
+                  setSelectedQuoteId(quoteId);
+                  setBusinessView("quotes");
+                  showNotice("报价草稿已创建，已进入报价管理");
+                }}
+                open
+              />
+            )}
             {workspaceMode === "business" && businessView === "overview" && <OverviewView onNavigate={openBusinessView} onNewQuote={openNewQuote} snapshot={snapshot} user={sessionUser} />}
             {workspaceMode === "business" && businessView === "projects" && <ProjectsView canCreate={sessionUser.role === "sales"} onNewQuote={openNewQuote} onOpen={(projectId) => { setSelectedQuoteId(projectId); setBusinessView("quotes"); }} snapshot={snapshot} />}
             {workspaceMode === "business" && businessView === "quotes" && <QuotesView canOperate={sessionUser.role === "sales"} onAdvance={(quote) => void handleAdvanceQuote(quote)} onExport={(quote, official) => void handleExport(quote, official)} onNewQuote={openNewQuote} onQueryChange={setQuery} onSelectQuote={setSelectedQuoteId} query={query} selectedQuoteId={selectedQuoteId} snapshot={snapshot} />}
@@ -1557,7 +1605,6 @@ export default function Home() {
         </div>
       </div>
 
-      <NewQuoteDialog onClose={() => setNewQuoteOpen(false)} onCompleted={async (quoteId) => { setNewQuoteOpen(false); await refreshSnapshot(); setSelectedQuoteId(quoteId); setWorkspaceMode("business"); setBusinessView("quotes"); showNotice("报价草稿已创建，金额由服务端规则生成"); }} open={newQuoteOpen} />
       <KnowledgeDialog allowAutomaticImport={sessionUser.role === "admin"} onClose={() => setKnowledgeOpen(false)} onCompleted={async () => { setKnowledgeOpen(false); await refreshSnapshot(); showNotice("知识已入库并发布"); }} open={knowledgeOpen} />
       <TemplateDialog onClose={() => setTemplateOpen(false)} onCompleted={async () => { setTemplateOpen(false); await refreshSnapshot(); showNotice("模板已保存"); }} open={templateOpen} />
       <UserDialog onClose={() => setUserOpen(false)} onCompleted={async () => { setUserOpen(false); await refreshSnapshot(); showNotice("企业成员已创建"); }} open={userOpen} />

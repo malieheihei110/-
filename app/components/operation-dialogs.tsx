@@ -53,6 +53,7 @@ function DialogShell({
   onClose,
   children,
   wide = false,
+  embedded = false,
 }: {
   open: boolean;
   title: string;
@@ -61,8 +62,27 @@ function DialogShell({
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  embedded?: boolean;
 }) {
   if (!open) return null;
+  if (embedded) {
+    return (
+      <section aria-labelledby={`${eyebrow}-title`} className="quote-agent-workspace">
+        <div className="quote-agent-workspace-heading">
+          <div>
+            <span className="section-kicker">{eyebrow}</span>
+            <h1 id={`${eyebrow}-title`}>{title}</h1>
+            <p>{description}</p>
+          </div>
+          <div className="quote-agent-workspace-state">
+            <span />
+            AI报价顾问在线
+          </div>
+        </div>
+        {children}
+      </section>
+    );
+  }
   return (
     <div className="dialog-backdrop" role="presentation">
       <section aria-labelledby={`${eyebrow}-title`} aria-modal="true" className={`dialog${wide ? " dialog-wide" : ""}`} role="dialog">
@@ -86,10 +106,12 @@ export function NewQuoteDialog({
   open,
   onClose,
   onCompleted,
+  embedded = false,
 }: {
   open: boolean;
   onClose: () => void;
   onCompleted: (quoteId: string) => void | Promise<void>;
+  embedded?: boolean;
 }) {
   const firstFieldRef = useRef<HTMLTextAreaElement>(null);
   const [customerName, setCustomerName] = useState("");
@@ -347,6 +369,7 @@ export function NewQuoteDialog({
       open={open}
       title="和AI一起完成报价"
       wide
+      embedded={embedded}
     >
       <form className="quote-agent-form" onSubmit={submit}>
         {error && <div className="form-error" role="alert">{error}</div>}
@@ -582,7 +605,7 @@ export function NewQuoteDialog({
           </label>
         </section>
         <div className="dialog-actions">
-          <button className="button button-secondary" onClick={onClose} type="button">取消</button>
+          {!embedded && <button className="button button-secondary" onClick={onClose} type="button">取消</button>}
           <button className="button button-primary" disabled={submitting} type="submit">
             {submitting ? "正在创建…" : "确认并创建项目报价"}
             <AppIcon name="arrow-right" />
