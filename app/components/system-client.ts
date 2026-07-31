@@ -24,6 +24,7 @@ export type SessionUser = {
 
 export type AiServiceStatus = {
   configured: boolean;
+  provider: "deepseek" | "openai" | null;
   model: string | null;
   baseUrlMode: "official" | "custom";
 };

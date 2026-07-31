@@ -196,7 +196,7 @@ UPLOAD_GLOBAL_CAPACITY_BYTES=10737418240
 报价引用的本地文件删除时会同步移除物理文件；已被引用的文件删除请求返回 409。
 如需重置历史配额，必须由管理员在完成备份和审计后执行数据清理。
 
-### 3.1 需要 AI 草拟时配置 OpenAI
+### 3.1 需要 AI 草拟时配置 DeepSeek
 
 AI 接口不是确定性计价和审批闭环的前置条件；未配置时，手工报价、服务端计价、
 审批和正式文件仍可使用。需要启用 AI 草拟时，在腾讯云网页终端执行：
@@ -208,21 +208,21 @@ sudo nano /etc/zhongjing/quote-agent.env
 填写：
 
 ```dotenv
-OPENAI_API_KEY=你的服务器端API密钥
-OPENAI_MODEL=你确认使用的模型ID
-OPENAI_BASE_URL=
+AI_PROVIDER=deepseek
+DEEPSEEK_API_KEY=粘贴刚刚创建的完整Key
+DEEPSEEK_MODEL=deepseek-v4-flash
+DEEPSEEK_BASE_URL=https://api.deepseek.com
 ```
 
 注意：
 
-- `OPENAI_API_KEY` 只允许保存在 `/etc/zhongjing/quote-agent.env`，不要提交到 Git，
+- `DEEPSEEK_API_KEY` 只允许保存在 `/etc/zhongjing/quote-agent.env`，不要提交到 Git，
   不要粘贴到聊天、工单或截图；
-- 启用 AI 时 `OPENAI_MODEL` 必填，系统不会偷偷选择默认模型；
-- `OPENAI_BASE_URL` 通常留空，此时使用 OpenAI 官方
-  `https://api.openai.com/v1`；只有使用已审核的兼容接口时才填写 HTTPS 地址；
+- `AI_PROVIDER` 固定填写 `deepseek`，模型使用 `deepseek-v4-flash`；
+- `DEEPSEEK_BASE_URL` 固定填写 DeepSeek 官方地址 `https://api.deepseek.com`；
 - 环境文件继续保持 `root:root`、权限 `0600`。
 
-保存后执行：
+在 nano 中按 `Ctrl+O`、回车保存，再按 `Ctrl+X` 退出。然后执行：
 
 ```bash
 sudo chmod 0600 /etc/zhongjing/quote-agent.env
@@ -231,7 +231,7 @@ bash deploy/tencent/health-check.sh http://127.0.0.1:3001
 ```
 
 然后登录系统，点击左下角 `进入管理后台`，再点击左侧 `系统设置`。页面顶部应显示
-`AI 已连接`；如果显示 `AI 未配置`，优先检查 Key、模型 ID 和服务日志，不要在前端
+`AI 已连接`，并显示服务商 `DeepSeek`；如果显示 `AI 未配置`，优先检查 Key、模型 ID 和服务日志，不要在前端
 页面填写或暴露密钥。
 
 ## 4. 构建并发布应用

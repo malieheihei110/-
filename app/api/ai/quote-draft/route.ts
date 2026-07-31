@@ -11,7 +11,7 @@ import { getSqlite } from "@/lib/server/database";
 import { badRequest, HttpError } from "@/lib/server/errors";
 import {
   AiServiceError,
-  requestQuoteDraftFromOpenAI,
+  requestQuoteDraftFromAi,
   type QuoteDraftReference,
 } from "@/lib/server/openai-responses";
 import { requireRole } from "@/lib/server/rbac";
@@ -122,7 +122,7 @@ export async function POST(request: Request) {
     const knowledge = readKnowledge(requestedKnowledgeIds);
     knowledgeCount = knowledge.length;
 
-    const generated = await requestQuoteDraftFromOpenAI({
+    const generated = await requestQuoteDraftFromAi({
       requirements,
       knowledge,
     });
@@ -141,6 +141,7 @@ export async function POST(request: Request) {
       entityType: "ai_quote_draft",
       entityId: operationRequestId,
       after: {
+        provider: generated.provider,
         model: generated.model,
         requirementsLength,
         knowledgeItemCount: knowledgeCount,

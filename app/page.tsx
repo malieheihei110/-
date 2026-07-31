@@ -1037,6 +1037,8 @@ function SettingsAdminView({
   settings: Record<string, boolean>;
 }) {
   const aiConfigured = aiStatus?.configured === true;
+  const aiProviderName =
+    aiStatus?.provider === "deepseek" ? "DeepSeek" : "OpenAI";
   const settingGroups = [
     {
       title: "报价与审批",
@@ -1057,7 +1059,7 @@ function SettingsAdminView({
     {
       title: "智能体边界",
       description: aiConfigured
-        ? `AI 草拟接口已连接（${aiStatus.model || "模型由环境变量指定"}），价格和审批门禁仍由服务端执行。`
+        ? `${aiProviderName} 草拟接口已连接（${aiStatus.model || "模型由环境变量指定"}），价格和审批门禁仍由服务端执行。`
         : "AI 草拟接口尚未配置；手工报价、审批和正式文件仍可正常使用。",
       items: [
         {
@@ -1116,8 +1118,8 @@ function SettingsAdminView({
             <strong>{aiConfigured ? "AI 草拟可以使用" : "当前 AI 接口尚未配置"}</strong>
             <p>
               {aiConfigured
-                ? `连接方式：${aiStatus.baseUrlMode === "custom" ? "兼容接口" : "OpenAI 官方接口"}。模型不接收也不返回可直接落账的价格。`
-                : "配置 OPENAI_API_KEY 和 OPENAI_MODEL 后即可启用；未配置时不会影响确定性计价、角色审批和审计留痕。"}
+                ? `服务商：${aiProviderName}；连接方式：${aiStatus.baseUrlMode === "custom" ? "自定义 HTTPS 接口" : `${aiProviderName} 官方接口`}。模型不接收也不返回可直接落账的价格。`
+                : "在服务器配置 AI_PROVIDER、DEEPSEEK_API_KEY、DEEPSEEK_MODEL 和 DEEPSEEK_BASE_URL 后即可启用；未配置时不会影响确定性计价、角色审批和审计留痕。"}
             </p>
           </div>
         </aside>
