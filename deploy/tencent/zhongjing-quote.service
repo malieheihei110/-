@@ -1,0 +1,29 @@
+[Unit]
+Description=Zhongjing Quote Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zhongjing
+Group=zhongjing
+WorkingDirectory=/opt/zhongjing/current
+EnvironmentFile=/etc/zhongjing/quote-agent.env
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/zhongjing
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zhongjing-quote
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

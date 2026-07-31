@@ -1,0 +1,345 @@
+# 腾讯云 CVM 灰度部署手册
+
+本手册把“中京智价”部署为腾讯云 CVM 上的单机 Next.js 服务。新系统先使用
+独立 beta 子域名，原静态站保持不变；验收完成后再切换主域名。
+
+## 1. 部署边界
+
+- 适用系统：Ubuntu/Debian、systemd、Nginx。
+- Node.js 必须 `>= 22.13.0`，建议服务器固定 Node 24.x。
+- 当前数据库为本机 SQLite，上传文件也在本机磁盘，因此只能运行一个应用进程。
+- 不要启用 PM2 cluster、多个 systemd 实例或多台 CVM 负载均衡。
+- 当前实际文件上传仅支持 `UPLOAD_STORAGE_PROVIDER=local`。
+- 动态站不能用原来的 `dist-cvm` 代替；正式产物必须在 Linux 服务器现场构建。
+- 应用端口 3001 只监听 `127.0.0.1`，腾讯云安全组不要开放 3001。
+
+目录规划：
+
+```text
+/srv/zhongjing-quote/                  # 发布源码
+/opt/zhongjing/releases/<版本>/        # 不可变 standalone 版本
+/opt/zhongjing/current -> releases/... # 当前版本符号链接
+/var/lib/zhongjing/db/                 # SQLite 持久数据
+/var/lib/zhongjing/uploads/            # 上传文件持久数据
+/etc/zhongjing/quote-agent.env         # 生产环境变量
+```
+
+## 2. 发布前准备
+
+### 2.1 保存现有静态站信息
+
+先确认原网站配置，不要停用或修改它：
+
+```bash
+sudo nginx -t
+sudo nginx -T > "$HOME/nginx-before-zhongjing-$(date +%F-%H%M%S).txt" 2>&1
+sudo ss -lntp
+```
+
+记录原静态站的：
+
+- 主域名；
+- Nginx 配置文件路径；
+- 网站根目录；
+- HTTPS 证书和私钥路径。
+
+### 2.2 准备 beta 域名
+
+在腾讯云 DNSPod 新增 A 记录，例如：
+
+```text
+quote-beta.你的域名 -> 腾讯云 CVM 公网 IP
+```
+
+为 beta 域名签发 HTTPS 证书。可以使用腾讯云 SSL 证书或现有证书管理方式。
+最终把证书放到服务器，并记下实际路径。
+
+不要使用 `主域名/beta` 做灰度。当前 Next.js 没有配置 `basePath`，使用子路径会
+导致 `/_next` 静态资源和客户端路由异常。
+
+### 2.3 安装基础软件
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git sqlite3 openssl
+if ! sudo test -x /usr/sbin/nginx; then
+  sudo apt-get install -y nginx
+fi
+sudo nginx -t
+node --version
+npm --version
+```
+
+这台 CVM 已经运行旧静态站时，不要无条件升级或重装 Nginx。上面的判断只在
+服务器尚未安装 Nginx 时安装；`sudo nginx -t` 必须继续通过。
+
+如果 Node.js 低于 22.13，可从可信的软件源安装 Node 24。以下方式先下载脚本，
+允许检查后再执行：
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_24.x -o /tmp/nodesource_setup.sh
+less /tmp/nodesource_setup.sh
+sudo -E bash /tmp/nodesource_setup.sh
+sudo apt-get install -y nodejs
+node --version
+```
+
+Node 应安装到 `/usr/bin/node`，systemd 不要依赖交互式 shell 中的 nvm。
+
+### 2.4 上传发布源码
+
+推荐从企业 Git 仓库拉取一个已经验收的 commit/tag：
+
+```bash
+sudo install -d -o "$USER" -g "$USER" -m 0750 /srv/zhongjing-quote
+git clone <你的企业Git仓库地址> /srv/zhongjing-quote
+cd /srv/zhongjing-quote
+git checkout <已验收的commit或tag>
+git status --short
+```
+
+如果使用压缩包上传，必须排除 Windows 生成的 `node_modules`、`.next`、`data` 和
+真实 `.env`。服务器端仍要重新执行 `npm ci` 和 `npm run build`。
+
+## 3. 配置生产环境
+
+创建环境目录并复制示例：
+
+```bash
+cd /srv/zhongjing-quote
+sudo install -d -o root -g root -m 0750 /etc/zhongjing
+sudo cp deploy/tencent/quote-agent.env.example /etc/zhongjing/quote-agent.env
+sudo chmod 0600 /etc/zhongjing/quote-agent.env
+openssl rand -hex 32
+openssl rand -hex 32
+sudo nano /etc/zhongjing/quote-agent.env
+```
+
+两次输出分别填写 `BOOTSTRAP_TOKEN` 和 `RATE_LIMIT_HASH_SECRET`，不得共用。
+不得把真实令牌或密钥写回仓库或聊天。
+
+必须保留以下绝对路径：
+
+```dotenv
+DATABASE_PATH=/var/lib/zhongjing/db/quote-agent.sqlite
+UPLOAD_ROOT=/var/lib/zhongjing/uploads
+UPLOAD_STORAGE_PROVIDER=local
+```
+
+HTTPS 部署必须设置：
+
+```dotenv
+SESSION_COOKIE_SECURE=true
+```
+
+登录保护和上传配额建议先保留示例默认值：
+
+```dotenv
+LOGIN_MAX_FAILURES=5
+LOGIN_WINDOW_MINUTES=15
+LOGIN_BLOCK_MINUTES=15
+UPLOAD_DAILY_FILE_LIMIT=50
+UPLOAD_USER_CAPACITY_BYTES=536870912
+UPLOAD_GLOBAL_CAPACITY_BYTES=10737418240
+```
+
+登录失败计数持久化在 SQLite，达到阈值后返回 429 和 `Retry-After`。上传容量统计
+包含已标记 `deleted` 的历史记录，防止通过反复删除绕过配额。未被知识库、模板或
+报价引用的本地文件删除时会同步移除物理文件；已被引用的文件删除请求返回 409。
+如需重置历史配额，必须由管理员在完成备份和审计后执行数据清理。
+
+## 4. 构建并发布应用
+
+部署脚本会依次完成：
+
+1. 检查环境变量、Node 版本和 Git 工作区；
+2. 在 Linux 现场执行 `npm ci`、测试、lint 和 Next build；
+3. 组装 `.next/standalone`，额外复制 `.next/static` 与 `public`；
+4. 创建独立 SQLite/上传持久目录；
+5. 安装 systemd unit；
+6. 原子切换 `/opt/zhongjing/current`；
+7. 健康检查失败时自动切回上一应用版本。
+
+执行：
+
+```bash
+cd /srv/zhongjing-quote
+bash deploy/tencent/deploy.sh
+sudo systemctl status zhongjing-quote --no-pager
+curl -fsS http://127.0.0.1:3001/api/health
+```
+
+正常响应会包含：
+
+```json
+{"ok":true,"data":{"status":"healthy","database":"sqlite","initialized":false}}
+```
+
+如果失败：
+
+```bash
+sudo journalctl -u zhongjing-quote -n 100 --no-pager
+```
+
+脚本默认拒绝部署脏 Git 工作区。应先提交发布版本，不建议使用
+`ALLOW_DIRTY=1` 绕过。
+
+## 5. 启用 beta Nginx
+
+复制配置：
+
+```bash
+cd /srv/zhongjing-quote
+sudo cp deploy/tencent/nginx-beta.conf /etc/nginx/conf.d/zhongjing-quote-beta.conf
+sudo nano /etc/nginx/conf.d/zhongjing-quote-beta.conf
+```
+
+必须替换：
+
+- 两处 `quote-beta.example.com`；
+- `ssl_certificate`；
+- `ssl_certificate_key`。
+
+然后检查并平滑加载：
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+curl -fsS https://quote-beta.你的域名/api/health
+```
+
+Nginx 配置会传递 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto`。这些请求头
+是生产环境同源校验所必需的，不要删除。
+配置同时对登录和实际文件上传接口做 IP 级限流；应用层仍会继续执行持久化的
+账号哈希与 IP 哈希联合限流及容量配额。
+
+腾讯云安全组建议：
+
+- 22：只允许企业固定出口 IP；
+- 80、443：允许访问；
+- 3001：不开放。
+
+## 6. 初始化首位管理员
+
+推荐直接打开：
+
+```text
+https://quote-beta.你的域名
+```
+
+在首次初始化界面填写令牌、管理员企业邮箱、姓名和强密码。
+
+也可以使用 curl。生产环境必须带与访问域名完全一致的 `Origin`：
+
+```bash
+curl -i -X POST 'https://quote-beta.你的域名/api/auth/bootstrap' \
+  -H 'Origin: https://quote-beta.你的域名' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Bootstrap-Token: 请粘贴一次性令牌' \
+  --data '{"email":"管理员企业邮箱","displayName":"管理员姓名","password":"至少12位且包含字母和数字的强密码"}'
+```
+
+初始化成功后立即删除 `BOOTSTRAP_TOKEN` 整行：
+
+```bash
+sudo nano /etc/zhongjing/quote-agent.env
+sudo systemctl restart zhongjing-quote
+curl -fsS https://quote-beta.你的域名/api/health
+```
+
+此时健康检查中的 `initialized` 应为 `true`。
+
+## 7. 灰度验收
+
+至少使用真实业务角色完成以下检查：
+
+1. 管理员、业务、技术审核、商务审批账号均可按权限登录；
+2. 上传 PDF/Word/Excel 后可再次下载，且重启服务后仍存在；
+3. 创建报价、保存版本、技术审核、商务审批和正式导出闭环可用；
+4. 未审批报价不能导出正式文件；
+5. 浏览器刷新、退出登录、再次登录正常；
+6. `sudo systemctl restart zhongjing-quote` 后数据库和文件不丢失；
+7. 手机和办公电脑通过 HTTPS 访问正常；
+8. `journalctl`、Nginx error log 没有持续 5xx。
+
+至少正式出具一份验收报价后，再在服务器核验 DOCX 与数据库记录一致：
+
+```bash
+sudo find /var/lib/zhongjing/uploads/generated -type f -name '*.docx' -print
+sudo unzip -t /var/lib/zhongjing/uploads/generated/请替换为实际文件.docx
+sudo sha256sum /var/lib/zhongjing/uploads/generated/请替换为实际文件.docx
+sudo sqlite3 /var/lib/zhongjing/db/quote-agent.sqlite \
+  "SELECT object_key,sha256,size_bytes FROM generated_documents ORDER BY generated_at DESC LIMIT 1;"
+```
+
+`unzip -t` 必须显示无错误，`sha256sum` 必须与数据库最新记录一致。正式 DOCX
+默认位于 `uploads/generated/YYYY/MM/`，原始附件和企业模板位于
+`uploads/uploads/YYYY/MM/`。
+
+通过构建和接口测试不等于真实业务验收。完成上述灰度检查后，才能切主域名。
+
+## 8. 切换主域名并保留旧站
+
+推荐先把旧静态站迁到 `legacy.你的域名`，验证它仍可访问，再切主域名。
+
+由于每台服务器现有 Nginx 文件名和证书路径不同，部署脚本不会自动修改主站。
+切换时遵循：
+
+1. 备份原主站 Nginx 配置文件；
+2. 为旧静态站配置 `legacy` 域名；
+3. 复制 beta 配置作为新的主域名配置，并替换域名和证书；
+4. 确认不会出现两个相同 `server_name`；
+5. 执行 `sudo nginx -t`；
+6. 只在检查通过后执行 `sudo systemctl reload nginx`。
+
+应用仍使用 `127.0.0.1:3001`，不需要重新构建。
+
+回滚主域名时只恢复原静态站 Nginx 配置：
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+不要删除 `/var/lib/zhongjing`。Nginx 回滚不会回滚或丢失新系统数据。
+
+## 9. 备份与升级
+
+SQLite 使用 WAL 模式，不能在持续写入时只复制主 `.sqlite` 文件。在线备份使用：
+
+```bash
+backup_dir="/var/backups/zhongjing/$(date +%F-%H%M%S)"
+sudo install -d -o root -g root -m 0700 "$backup_dir"
+sudo sqlite3 /var/lib/zhongjing/db/quote-agent.sqlite \
+  ".timeout 5000" \
+  ".backup '$backup_dir/quote-agent.sqlite'"
+sudo tar -C /var/lib/zhongjing -czf "$backup_dir/uploads.tar.gz" uploads
+sudo ls -lh "$backup_dir"
+```
+
+至少保留异机备份，并定期演练恢复。数据库和上传目录要一起纳入备份计划。
+
+升级前：
+
+```bash
+cd /srv/zhongjing-quote
+git fetch --all --tags
+git checkout <新的已验收commit或tag>
+git status --short
+bash deploy/tencent/deploy.sh
+```
+
+脚本不会自动删除旧 release，便于应用版本回退。数据库迁移属于持久状态，未来
+新增迁移前仍需先备份数据库与上传文件。
+
+## 10. 上线结论
+
+完成本手册后，系统达到“单台腾讯云 CVM 灰度/小规模生产”部署条件，不等于：
+
+- 高可用；
+- 多机扩容；
+- 腾讯云 MySQL/COS 容灾；
+- 已通过真实业务、等保或渗透测试。
+
+需要多实例或跨机容灾时，应先把 SQLite 迁移到受管数据库，并把本地上传迁移到
+COS，再增加负载均衡。

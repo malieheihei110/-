@@ -1,44 +1,40 @@
 {
-  "name": "site-creator-vinext-starter",
-  "version": "0.1.0",
+  "name": "zhongjing-quote-agent",
+  "version": "1.0.0",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "vinext dev",
-    "build": "vinext build",
-    "start": "vinext start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate",
-    "build:cvm": "vite build --config vite.config.static.ts",
-    "preview:cvm": "vite preview --config vite.config.static.ts --port 4173 --host"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test tests/occupational-health-pricing.test.mjs tests/backend.test.mjs",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern dist-cvm --ignore-pattern build --ignore-pattern .next --ignore-pattern .npm-cache --ignore-pattern server.cjs",
+    "typecheck": "tsc --noEmit",
+    "legacy:build-static": "vite build --config vite.config.static.ts",
+    "legacy:preview-static": "vite preview --config vite.config.static.ts --port 4173 --host"
   },
   "dependencies": {
-    "drizzle-orm": "0.45.2",
+    "docx": "9.7.1",
+    "docxtemplater": "3.69.3",
     "next": "16.2.6",
+    "pizzip": "3.2.0",
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.37.1",
-    "@cloudflare/workers-types": "4.20260702.1",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
-    "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-config-next": "16.2.6",
-    "react-server-dom-webpack": "19.2.6",
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
-    "vinext": "0.0.50",
-    "vite": "8.0.13",
-    "wrangler": "4.92.0"
+    "vite": "8.0.13"
   },
   "type": "module"
 }

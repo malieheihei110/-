@@ -41,3 +41,7 @@ next-env.d.ts
 /.wrangler/
 /outputs/
 /work/
+
+# self-hosted runtime data
+/.npm-cache/
+/data/

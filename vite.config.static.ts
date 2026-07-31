@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Standalone static build for deployment on a standard host (e.g. Tencent
-// Cloud CVM) without the Cloudflare / vinext runtime. The app is a pure
-// client-side demo (mock data), so it compiles to static HTML + assets.
+// Legacy static fallback retained only for the old read-only site.
+// It has no API, authentication or database and must not be deployed as the
+// production quotation system. Production uses the Next.js build.
 export default defineConfig({
   plugins: [react()],
   build: {
